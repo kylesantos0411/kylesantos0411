@@ -6,7 +6,7 @@ const TOKEN = process.env.GITHUB_TOKEN || "";
 const OUT_DIR = process.env.SNAKE_OUT_DIR || "dist";
 const START_LEN = 3;
 const MAX_LEN = 20;
-const STEP_MS = 145;
+const STEP_MS = 155;
 
 const THEMES = {
   light: {
@@ -63,7 +63,7 @@ async function fetchCalendar() {
     headers: {
       Authorization: `bearer ${TOKEN}`,
       "Content-Type": "application/json",
-      "User-Agent": "snake-pacman-contribution-relay",
+      "User-Agent": "snake-pacman-simultaneous-loop",
     },
     body: JSON.stringify({ query, variables: { login: USERNAME } }),
   });
@@ -125,35 +125,32 @@ function bfsToNearest(start, targets, blocked, cols, rows) {
   return null;
 }
 
-function buildRelay(grid) {
+// Single shared continuous trail: Snake runs at phase 0% (eating & growing 3 -> 20),
+// while Pac-Man + Blinky + Inky run the EXACT SAME trail at phase -50% (rebuilding commits simultaneously!).
+function buildSimultaneousLoop(grid) {
   const cols = grid.length;
   const rows = 7;
   const key = (x, y) => `${x},${y}`;
-  const allTargets = new Set();
+  const toEat = new Set();
 
   for (let x = 0; x < cols; x += 1) {
     for (let y = 0; y < grid[x].length; y += 1) {
-      if (grid[x][y].level > 0) allTargets.add(key(x, y));
+      if (grid[x][y].level > 0) toEat.add(key(x, y));
     }
   }
 
-  // =========================================================================
-  // ACT 1: SNAKE enters from off-left (-1, 0), eats every green cell & grows (3 -> MAX_LEN),
-  // then slithers completely off the right edge so the full tail clears the board!
-  // =========================================================================
-  const snakeTrail = [
+  // Pre-seed off-left entry so head enters (0,0) on step 1 cleanly
+  const trail = [
     { x: -3, y: 0 },
     { x: -2, y: 0 },
     { x: -1, y: 0 },
   ];
-  const snakeOffset = 2; // snakeStep 0 -> head at (-1, 0), seg1 at (-2, 0), seg2 at (-3, 0)
-  const toEat = new Set(allTargets);
+  const offset = 2; // step t -> trail[offset + t]
   const eatenAt = new Map();
   const eatSteps = [];
   let snakeLen = START_LEN;
 
-  // Step onto (0, 0)
-  snakeTrail.push({ x: 0, y: 0 });
+  trail.push({ x: 0, y: 0 });
   if (toEat.has("0,0")) {
     toEat.delete("0,0");
     eatenAt.set("0,0", 1);
@@ -162,11 +159,11 @@ function buildRelay(grid) {
   }
 
   while (toEat.size > 0) {
-    const head = snakeTrail[snakeTrail.length - 1];
+    const head = trail[trail.length - 1];
     const blocked = new Set();
-    const bodyCount = Math.min(snakeLen - 1, snakeTrail.length - 1);
+    const bodyCount = Math.min(snakeLen - 1, trail.length - 1);
     for (let i = 1; i < bodyCount; i += 1) {
-      const seg = snakeTrail[snakeTrail.length - 1 - i];
+      const seg = trail[trail.length - 1 - i];
       if (seg.x >= 0 && seg.x < cols) blocked.add(key(seg.x, seg.y));
     }
 
@@ -175,8 +172,8 @@ function buildRelay(grid) {
     if (!path || !path.length) break;
 
     for (const step of path) {
-      snakeTrail.push(step);
-      const t = snakeTrail.length - 1 - snakeOffset;
+      trail.push(step);
+      const t = trail.length - 1 - offset;
       const sk = key(step.x, step.y);
       if (toEat.has(sk)) {
         toEat.delete(sk);
@@ -187,75 +184,14 @@ function buildRelay(grid) {
     }
   }
 
-  // Exit smoothly off the right edge; Pac-Man enters the VERY INSTANT Snake's head exits x = cols!
-  const lastSnake = snakeTrail[snakeTrail.length - 1];
-  let snakeHeadExitStep = snakeTrail.length - 1 - snakeOffset;
-  for (let x = lastSnake.x + 1; x <= cols + snakeLen + 1; x += 1) {
-    snakeTrail.push({ x, y: lastSnake.y });
-    if (x === cols) {
-      snakeHeadExitStep = snakeTrail.length - 1 - snakeOffset;
-    }
-  }
-  const snakeEndStep = snakeTrail.length - 1 - snakeOffset;
-
-  // =========================================================================
-  // ACT 2: PAC-MAN + 2 GHOSTS (Blinky & Inky) enter IMMEDIATELY as Snake's head exits!
-  // =========================================================================
-  const pacStartStep = snakeHeadExitStep;
-  const pacStartRow = lastSnake.y === 3 ? 4 : 3; // avoid colliding with Snake's exiting tail row
-  const pacTrail = [{ x: cols, y: pacStartRow }];
-  const toPlant = new Set(eatenAt.keys());
-  const plantedAt = new Map();
-  const plantSteps = [];
-
-  // Enter board at (cols - 1, pacStartRow)
-  pacTrail.push({ x: cols - 1, y: pacStartRow });
-  const enterKey = key(cols - 1, pacStartRow);
-  if (toPlant.has(enterKey)) {
-    toPlant.delete(enterKey);
-    const gt = pacStartStep + (pacTrail.length - 1);
-    plantedAt.set(enterKey, gt);
-    plantSteps.push(gt);
+  // Exit smoothly off the right edge so the full 20-segment snake tail clears x = cols
+  const last = trail[trail.length - 1];
+  for (let x = last.x + 1; x <= cols + snakeLen + 1; x += 1) {
+    trail.push({ x, y: last.y });
   }
 
-  while (toPlant.size > 0) {
-    const cur = pacTrail[pacTrail.length - 1];
-    const path = bfsToNearest(cur, toPlant, new Set(), cols, rows);
-    if (!path || !path.length) break;
-    for (const step of path) {
-      pacTrail.push(step);
-      const sk = key(step.x, step.y);
-      if (toPlant.has(sk)) {
-        toPlant.delete(sk);
-        const gt = pacStartStep + (pacTrail.length - 1);
-        plantedAt.set(sk, gt);
-        plantSteps.push(gt);
-      }
-    }
-  }
-
-  // Exit straight off the left edge; loop wraps INSTANTLY back to Snake entering (0,0) as soon as Pac-Man clears!
-  const lastPac = pacTrail[pacTrail.length - 1];
-  for (let x = lastPac.x - 1; x >= -2; x -= 1) {
-    pacTrail.push({ x, y: lastPac.y });
-  }
-
-  const totalSteps = Math.max(snakeEndStep, pacStartStep + (pacTrail.length - 1));
-  return {
-    cols,
-    rows,
-    totalSteps,
-    snakeTrail,
-    snakeOffset,
-    snakeLen,
-    snakeEndStep,
-    eatenAt,
-    eatSteps,
-    pacStartStep,
-    pacTrail,
-    plantedAt,
-    plantSteps,
-  };
+  const totalSteps = trail.length - 1 - offset;
+  return { cols, rows, trail, offset, totalSteps, snakeLen, eatenAt, eatSteps };
 }
 
 function mixHex(hexA, hexB, ratio) {
@@ -271,21 +207,7 @@ function mixHex(hexA, hexB, ratio) {
 }
 
 function renderSvg(grid, run, theme) {
-  const {
-    cols,
-    rows,
-    totalSteps,
-    snakeTrail,
-    snakeOffset,
-    snakeLen,
-    snakeEndStep,
-    eatenAt,
-    eatSteps,
-    pacStartStep,
-    pacTrail,
-    plantedAt,
-    plantSteps,
-  } = run;
+  const { cols, rows, trail, offset, totalSteps, snakeLen, eatenAt, eatSteps } = run;
 
   const cell = 16;
   const size = 12;
@@ -293,8 +215,9 @@ function renderSvg(grid, run, theme) {
   const padY = 16;
   const boardH = padY * 2 + rows * cell;
   const width = padX * 2 + cols * cell;
-  const height = boardH + 26;
+  const height = boardH + 24;
   const durationSec = Number(((totalSteps * STEP_MS) / 1000).toFixed(2));
+  const halfDelaySec = Number((durationSec / 2).toFixed(2));
   const pct = (step) => `${((step / totalSteps) * 100).toFixed(3)}%`;
 
   const styles = [
@@ -310,27 +233,43 @@ function renderSvg(grid, run, theme) {
     `.gh-bob{animation:ghostBob 0.36s ease-in-out infinite}`,
   ];
 
-  // 1. Grid cells: green -> eaten by Snake (empty) -> rebuilt by Pac-Man (green again!)
+  // 1. Grid cells: Snake eats at eatPct, Pac-Man (50% phase behind) rebuilds at (eatPct + 50%) % 100%!
   const cellRects = [];
   let cellId = 0;
+  const halfSteps = totalSteps / 2;
+
   for (let x = 0; x < cols; x += 1) {
     for (let y = 0; y < grid[x].length; y += 1) {
       const lv = grid[x][y].level;
       const px = padX + x * cell;
       const py = padY + y * cell;
       const k = `${x},${y}`;
-      if (lv > 0 && eatenAt.has(k) && plantedAt.has(k)) {
+      if (lv > 0 && eatenAt.has(k)) {
         const eatStep = eatenAt.get(k);
-        const plantStep = plantedAt.get(k);
         const id = `c${cellId++}`;
-        const e0 = pct(Math.max(0, eatStep - 0.2));
-        const e1 = pct(Math.min(totalSteps, eatStep + 0.3));
-        const p0 = pct(Math.max(0, plantStep - 0.2));
-        const p1 = pct(Math.min(totalSteps, plantStep + 0.4));
-        styles.push(
-          `@keyframes ${id}{0%,${e0}{fill:var(--c${lv})}${e1},${p0}{fill:var(--ce)}${p1},100%{fill:var(--c${lv})}}` +
-            `.${id}{fill:var(--c${lv});animation:${id} ${durationSec}s linear infinite}`,
-        );
+        if (eatStep < halfSteps) {
+          // Green 0 -> eatStep, Empty eatStep -> eatStep + halfSteps, Green eatStep + halfSteps -> 100%
+          const plantStep = eatStep + halfSteps;
+          const e0 = pct(Math.max(0, eatStep - 0.2));
+          const e1 = pct(Math.min(totalSteps, eatStep + 0.3));
+          const p0 = pct(Math.max(0, plantStep - 0.2));
+          const p1 = pct(Math.min(totalSteps, plantStep + 0.35));
+          styles.push(
+            `@keyframes ${id}{0%,${e0}{fill:var(--c${lv})}${e1},${p0}{fill:var(--ce)}${p1},100%{fill:var(--c${lv})}}` +
+              `.${id}{fill:var(--c${lv});animation:${id} ${durationSec}s linear infinite}`,
+          );
+        } else {
+          // Already eaten by previous Snake at t=0: Empty 0 -> plantStep, Rebuilt green plantStep -> eatStep, Eaten eatStep -> 100%
+          const plantStep = eatStep - halfSteps;
+          const p0 = pct(Math.max(0, plantStep - 0.2));
+          const p1 = pct(Math.min(totalSteps, plantStep + 0.35));
+          const e0 = pct(Math.max(0, eatStep - 0.2));
+          const e1 = pct(Math.min(totalSteps, eatStep + 0.3));
+          styles.push(
+            `@keyframes ${id}{0%,${p0}{fill:var(--ce)}${p1},${e0}{fill:var(--c${lv})}${e1},100%{fill:var(--ce)}}` +
+              `.${id}{fill:var(--ce);animation:${id} ${durationSec}s linear infinite}`,
+          );
+        }
         cellRects.push(`<rect class="c ${id}" x="${px}" y="${py}" width="${size}" height="${size}"/>`);
       } else {
         cellRects.push(`<rect class="c" x="${px}" y="${py}" width="${size}" height="${size}"/>`);
@@ -338,21 +277,21 @@ function renderSvg(grid, run, theme) {
     }
   }
 
-  // 2. Act 1 — Growing Snake (3 -> snakeLen segments, exits smoothly off right edge at full length!)
+  // 2. Growing Snake (phase 0% -> 100%, grows 3 -> 20 segments)
   const snakeRects = [];
   for (let seg = snakeLen - 1; seg >= 0; seg -= 1) {
     const isExtra = seg >= START_LEN;
     const birthStep = isExtra ? eatSteps[seg - START_LEN] ?? 0 : 0;
     const ratio = snakeLen > 1 ? seg / (snakeLen - 1) : 0;
     const segSize = Number((13 - ratio * 4.5).toFixed(1));
-    const offset = Number(((size - segSize) / 2).toFixed(1));
+    const offsetPx = Number(((size - segSize) / 2).toFixed(1));
     const color = mixHex(theme.head, theme.tail, ratio * 0.82);
     const radius = seg === 0 ? 3.5 : Number((3 - ratio * 1.1).toFixed(1));
 
     const posAt = (t) => {
-      const idx = Math.max(0, Math.min(snakeTrail.length - 1, snakeOffset + t - seg));
-      const pt = snakeTrail[idx];
-      return { x: padX + pt.x * cell + offset, y: padY + pt.y * cell + offset };
+      const idx = Math.max(0, Math.min(trail.length - 1, offset + t - seg));
+      const pt = trail[idx];
+      return { x: padX + pt.x * cell + offsetPx, y: padY + pt.y * cell + offsetPx };
     };
 
     const frames = [];
@@ -366,14 +305,10 @@ function renderSvg(grid, run, theme) {
       frames.push(`0%{transform:translate(${p0.x}px,${p0.y}px);opacity:1}`);
     }
 
-    for (let t = birthStep + 1; t <= snakeEndStep; t += 1) {
+    for (let t = birthStep + 1; t <= totalSteps; t += 1) {
       const cur = posAt(t);
       frames.push(`${pct(t)}{transform:translate(${cur.x}px,${cur.y}px);opacity:1}`);
     }
-
-    const pEnd = posAt(snakeEndStep);
-    frames.push(`${pct(Math.min(totalSteps, snakeEndStep + 0.3))}{transform:translate(${pEnd.x}px,${pEnd.y}px);opacity:0}`);
-    frames.push(`100%{transform:translate(${pEnd.x}px,${pEnd.y}px);opacity:0}`);
 
     styles.push(
       `@keyframes s${seg}{${frames.join("")}}` +
@@ -384,143 +319,105 @@ function renderSvg(grid, run, theme) {
     );
   }
 
-  // 3. Act 2 — Chomping Pac-Man (entering from right, rebuilding commits, exiting off left)
-  const pacCenter = (pt) => ({
+  // 3. Chomping Pac-Man + 2 Retro Ghosts running the EXACT SAME trail at -50% phase!
+  const centerOf = (pt) => ({
     x: padX + pt.x * cell + size / 2,
     y: padY + pt.y * cell + size / 2,
   });
 
-  const pacMoveFrames = [];
-  const pacRotFrames = [];
-  const pFirst = pacCenter(pacTrail[0]);
-  pacMoveFrames.push(`0%{transform:translate(${pFirst.x}px,${pFirst.y}px);opacity:0}`);
-  pacMoveFrames.push(`${pct(Math.max(0, pacStartStep - 0.2))}{transform:translate(${pFirst.x}px,${pFirst.y}px);opacity:0}`);
+  const pmMoveFrames = [];
+  const pmRotFrames = [];
+  let prevAngle = 0;
+  pmRotFrames.push(`0%{transform:rotate(0deg)}`);
 
-  let prevAngle = 180;
-  pacRotFrames.push(`0%{transform:rotate(180deg)}`);
-  pacRotFrames.push(`${pct(pacStartStep)}{transform:rotate(180deg)}`);
+  for (let t = 0; t <= totalSteps; t += 1) {
+    const pt = trail[offset + t];
+    const c = centerOf(pt);
+    pmMoveFrames.push(`${pct(t)}{transform:translate(${c.x}px,${c.y}px)}`);
 
-  for (let i = 0; i < pacTrail.length; i += 1) {
-    const gt = pacStartStep + i;
-    const c = pacCenter(pacTrail[i]);
-    pacMoveFrames.push(`${pct(gt)}{transform:translate(${c.x}px,${c.y}px);opacity:1}`);
-
-    if (i < pacTrail.length - 1) {
-      const dx = pacTrail[i + 1].x - pacTrail[i].x;
-      const dy = pacTrail[i + 1].y - pacTrail[i].y;
+    if (t < totalSteps) {
+      const nextPt = trail[offset + t + 1];
+      const dx = nextPt.x - pt.x;
+      const dy = nextPt.y - pt.y;
       const angle = dx > 0 ? 0 : dx < 0 ? 180 : dy > 0 ? 90 : -90;
       if (angle !== prevAngle) {
-        pacRotFrames.push(`${pct(Math.max(pacStartStep, gt - 0.05))}{transform:rotate(${prevAngle}deg)}`);
-        pacRotFrames.push(`${pct(gt)}{transform:rotate(${angle}deg)}`);
+        pmRotFrames.push(`${pct(Math.max(0, t - 0.05))}{transform:rotate(${prevAngle}deg)}`);
+        pmRotFrames.push(`${pct(t)}{transform:rotate(${angle}deg)}`);
         prevAngle = angle;
       }
     }
   }
-  const pacEndStep = pacStartStep + pacTrail.length - 1;
-  const pLast = pacCenter(pacTrail[pacTrail.length - 1]);
-  pacMoveFrames.push(`${pct(Math.min(totalSteps, pacEndStep + 0.3))}{transform:translate(${pLast.x}px,${pLast.y}px);opacity:0}`);
-  pacMoveFrames.push(`100%{transform:translate(${pLast.x}px,${pLast.y}px);opacity:0}`);
-  pacRotFrames.push(`100%{transform:rotate(${prevAngle}deg)}`);
+  pmRotFrames.push(`100%{transform:rotate(${prevAngle}deg)}`);
 
   styles.push(
-    `@keyframes pmMove{${pacMoveFrames.join("")}}` +
-      `.pm-move{animation:pmMove ${durationSec}s linear infinite}` +
-      `@keyframes pmRot{${pacRotFrames.join("")}}` +
-      `.pm-rot{animation:pmRot ${durationSec}s linear infinite}`,
+    `@keyframes pmMove{${pmMoveFrames.join("")}}` +
+      `.pm-move{animation:pmMove ${durationSec}s linear -${halfDelaySec}s infinite}` +
+      `@keyframes pmRot{${pmRotFrames.join("")}}` +
+      `.pm-rot{animation:pmRot ${durationSec}s linear -${halfDelaySec}s infinite}`,
   );
 
-  // 4. Two Retro Ghosts (Blinky & Inky) chasing 3 & 6 steps behind Pac-Man
-  const ghostsConfig = [
-    { id: "g1", lag: 3, color: theme.ghost1 },
-    { id: "g2", lag: 6, color: theme.ghost2 },
-  ];
-  const ghostMarkup = [];
-
-  for (const g of ghostsConfig) {
-    const gFrames = [];
-    const gStart = pacStartStep + g.lag;
-    const gFirst = pacCenter(pacTrail[0]);
-    gFrames.push(`0%{transform:translate(${gFirst.x}px,${gFirst.y}px);opacity:0}`);
-    gFrames.push(`${pct(Math.max(0, gStart - 0.2))}{transform:translate(${gFirst.x}px,${gFirst.y}px);opacity:0}`);
-
-    let gLastPt = gFirst;
-    let gLastStep = gStart;
-    for (let i = 0; i < pacTrail.length; i += 1) {
-      const gt = pacStartStep + i + g.lag;
-      if (gt > totalSteps - 1) break;
-      const c = pacCenter(pacTrail[i]);
-      gFrames.push(`${pct(gt)}{transform:translate(${c.x}px,${c.y}px);opacity:1}`);
-      gLastPt = c;
-      gLastStep = gt;
-    }
-    gFrames.push(`${pct(Math.min(totalSteps, gLastStep + 0.3))}{transform:translate(${gLastPt.x}px,${gLastPt.y}px);opacity:0}`);
-    gFrames.push(`100%{transform:translate(${gLastPt.x}px,${gLastPt.y}px);opacity:0}`);
-
-    styles.push(
-      `@keyframes ${g.id}Move{${gFrames.join("")}}` +
-        `.${g.id}-move{animation:${g.id}Move ${durationSec}s linear infinite}`,
-    );
-
-    ghostMarkup.push(
-      `<g class="gh ${g.id}-move"><g class="gh-bob">` +
-        `<path d="M-5.8 5.6V-0.8a5.8 5.8 0 0 1 11.6 0v6.4l-1.9-1.7-1.9 1.7-2-1.7-2 1.7-1.9-1.7z" fill="${g.color}"/>` +
-        `<circle cx="-2.1" cy="-1.3" r="1.7" fill="#fff"/>` +
-        `<circle cx="2.1" cy="-1.3" r="1.7" fill="#fff"/>` +
-        `<circle cx="-2.6" cy="-1.3" r="0.85" fill="#18191d"/>` +
-        `<circle cx="1.6" cy="-1.3" r="0.85" fill="#18191d"/>` +
-        `</g></g>`,
-    );
-  }
-
-  // 5. Bottom Relay Progress Bar (Orange fills as Snake eats, Gold drains smoothly as Pac-Man rebuilds)
-  const barY = boardH + 8;
-  const barW = cols * cell;
-  const barFrames = [`0%{transform:scaleX(0);fill:${theme.head}}`];
-  const totalEats = Math.max(1, eatSteps.length);
-  eatSteps.forEach((step, idx) => {
-    barFrames.push(`${pct(step)}{transform:scaleX(${((idx + 1) / totalEats).toFixed(4)});fill:${theme.head}}`);
-  });
-  barFrames.push(`${pct(pacStartStep)}{transform:scaleX(1);fill:${theme.pacman}}`);
-  const totalPlants = Math.max(1, plantSteps.length);
-  plantSteps.forEach((step, idx) => {
-    const rem = Math.max(0, 1 - (idx + 1) / totalPlants);
-    barFrames.push(`${pct(step)}{transform:scaleX(${rem.toFixed(4)});fill:${theme.pacman}}`);
-  });
-  barFrames.push(`100%{transform:scaleX(0);fill:${theme.head}}`);
-
+  // Blinky (lag 3 steps behind Pac-Man) & Inky (lag 6 steps behind Pac-Man) reuse pmMove with tiny delay offset!
+  const ghost1Delay = Number((halfDelaySec - (3 * STEP_MS) / 1000).toFixed(2));
+  const ghost2Delay = Number((halfDelaySec - (6 * STEP_MS) / 1000).toFixed(2));
   styles.push(
-    `@keyframes bar{${barFrames.join("")}}` +
-      `.bar-bg{fill:var(--ce)}.bar-fg{transform-box:fill-box;transform-origin:left center;animation:bar ${durationSec}s linear infinite}`,
+    `.g1-move{animation:pmMove ${durationSec}s linear -${ghost1Delay}s infinite}` +
+      `.g2-move{animation:pmMove ${durationSec}s linear -${ghost2Delay}s infinite}`,
   );
 
-  // Clean Pac-Man two-jaw vector centered at (0,0), radius 6.6
+  const ghostSvg = (cls, color) =>
+    `<g class="gh ${cls}"><g class="gh-bob">` +
+    `<path d="M-5.8 5.6V-0.8a5.8 5.8 0 0 1 11.6 0v6.4l-1.9-1.7-1.9 1.7-2-1.7-2 1.7-1.9-1.7z" fill="${color}"/>` +
+    `<circle cx="-2.1" cy="-1.3" r="1.7" fill="#fff"/>` +
+    `<circle cx="2.1" cy="-1.3" r="1.7" fill="#fff"/>` +
+    `<circle cx="-1.6" cy="-1.3" r="0.85" fill="#18191d"/>` +
+    `<circle cx="2.6" cy="-1.3" r="0.85" fill="#18191d"/>` +
+    `</g></g>`;
+
   const pacmanSvg =
     `<g class="pm pm-move"><g class="pm-rot">` +
     `<path class="pac-top" d="M0 0L6.6 0A6.6 6.6 0 1 0-6.6 0Z" fill="${theme.pacman}"/>` +
     `<path class="pac-bot" d="M0 0L6.6 0A6.6 6.6 0 1 1-6.6 0Z" fill="${theme.pacman}"/>` +
     `</g></g>`;
 
+  // 4. Dual Continuous Runner Track at bottom (Orange Snake beacon + Gold Pac-Man beacon 50% apart!)
+  const barY = boardH + 8;
+  const barW = cols * cell;
+  const pillW = Math.round(barW * 0.14);
+  styles.push(
+    `@keyframes runner{0%{transform:translateX(${-pillW}px)}100%{transform:translateX(${barW}px)}}` +
+      `.bar-bg{fill:var(--ce)}` +
+      `.bar-snake{fill:${theme.head};animation:runner ${durationSec}s linear infinite}` +
+      `.bar-pac{fill:${theme.pacman};animation:runner ${durationSec}s linear -${halfDelaySec}s infinite}`,
+  );
+
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}">
-<defs><clipPath id="boardClip"><rect x="${padX - 2}" y="${padY - 4}" width="${cols * cell + 4}" height="${rows * cell + 8}" rx="4"/></clipPath></defs>
+<defs>
+  <clipPath id="boardClip"><rect x="${padX - 2}" y="${padY - 4}" width="${cols * cell + 4}" height="${rows * cell + 8}" rx="4"/></clipPath>
+  <clipPath id="barClip"><rect x="${padX}" y="${barY}" width="${barW}" height="6" rx="3"/></clipPath>
+</defs>
 <style>${styles.join("")}</style>
 <g clip-path="url(#boardClip)">
 <g>${cellRects.join("")}</g>
 <g>${snakeRects.join("")}</g>
-${ghostMarkup.join("")}
+${ghostSvg("g2-move", theme.ghost2)}
+${ghostSvg("g1-move", theme.ghost1)}
 ${pacmanSvg}
 </g>
 <rect class="bar-bg" x="${padX}" y="${barY}" width="${barW}" height="6" rx="3"/>
-<rect class="bar-fg" x="${padX}" y="${barY}" width="${barW}" height="6" rx="3"/>
+<g clip-path="url(#barClip)">
+  <rect class="bar-snake" x="${padX}" y="${barY}" width="${pillW}" height="6" rx="3"/>
+  <rect class="bar-pac" x="${padX}" y="${barY}" width="${pillW}" height="6" rx="3"/>
+</g>
 </svg>`;
 }
 
 async function main() {
   console.log(`Fetching contribution calendar for ${USERNAME}...`);
   const grid = await fetchCalendar();
-  const run = buildRelay(grid);
+  const run = buildSimultaneousLoop(grid);
 
   console.log(
-    `Snake x Pac-Man Relay: Snake ate ${run.eatSteps.length} (grew 3 -> ${run.snakeLen} segs, exited at step ${run.snakeEndStep}), Pac-Man + 2 ghosts rebuilt ${run.plantSteps.length} commits, total ${run.totalSteps} steps (${((run.totalSteps * STEP_MS) / 1000).toFixed(1)}s loop).`,
+    `Simultaneous 50%-phase Snake + Pac-Man loop: ${run.eatSteps.length} commits, Snake 3 -> ${run.snakeLen} segs, ${run.totalSteps} steps (${((run.totalSteps * STEP_MS) / 1000).toFixed(1)}s continuous cycle).`,
   );
 
   for (const theme of Object.values(THEMES)) {
