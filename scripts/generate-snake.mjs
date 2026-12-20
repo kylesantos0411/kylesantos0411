@@ -5,8 +5,8 @@ const USERNAME = process.env.GITHUB_USER_NAME || process.env.GITHUB_REPOSITORY_O
 const TOKEN = process.env.GITHUB_TOKEN || "";
 const OUT_DIR = process.env.SNAKE_OUT_DIR || "dist";
 const START_LEN = 3;
-const MAX_LEN = 24;
-const STEP_MS = 165;
+const MAX_LEN = 20;
+const STEP_MS = 145;
 
 const THEMES = {
   light: {
@@ -81,7 +81,6 @@ async function fetchCalendar() {
   );
 }
 
-// BFS shortest path from start to nearest target while avoiding current snake body
 function bfsToNearest(start, targets, blocked, cols, rows) {
   const key = (x, y) => `${x},${y}`;
   const queue = [start];
@@ -120,34 +119,43 @@ function bfsToNearest(start, targets, blocked, cols, rows) {
   return null;
 }
 
-function buildGrowingSnakeRun(grid) {
+function buildSeamlessLoop(grid) {
   const cols = grid.length;
   const rows = 7;
   const key = (x, y) => `${x},${y}`;
-  const remaining = new Set();
+  const allTargets = new Set();
 
   for (let x = 0; x < cols; x += 1) {
     for (let y = 0; y < grid[x].length; y += 1) {
-      if (grid[x][y].level > 0) remaining.add(key(x, y));
+      if (grid[x][y].level > 0) allTargets.add(key(x, y));
     }
   }
 
-  // Start at top-left (0, 0) with initial length START_LEN
-  const trail = [{ x: 0, y: 0 }];
-  const eatenAt = new Map(); // "x,y" -> step index
+  // Initial 3-segment pose at t = 0: tail at (0,0), mid at (1,0), head at (2,0)
+  // Pre-seed trail indices 0, 1, 2 so t=0 has seg0=(2,0), seg1=(1,0), seg2=(0,0)
+  const trail = [
+    { x: 0, y: 0 },
+    { x: 1, y: 0 },
+    { x: 2, y: 0 },
+  ];
+  const startOffset = 2; // step t corresponds to trail[startOffset + t]
+
+  const toEat = new Set(allTargets);
+  const eatenAt = new Map();
   const eatSteps = [];
   let currentLen = START_LEN;
 
-  if (remaining.has(key(0, 0))) {
-    remaining.delete(key(0, 0));
-    eatenAt.set(key(0, 0), 0);
+  // Check if initial head (2,0) is already a contribution cell
+  if (toEat.has(key(2, 0))) {
+    toEat.delete(key(2, 0));
+    eatenAt.set(key(2, 0), 0);
     eatSteps.push(0);
     currentLen = Math.min(MAX_LEN, currentLen + 1);
   }
 
-  while (remaining.size > 0) {
+  // PHASE 1: Eat every contribution cell and grow longer (+1 segment per eat up to MAX_LEN)
+  while (toEat.size > 0) {
     const head = trail[trail.length - 1];
-    // Body cells currently occupied (excluding tail tip which will move away)
     const blocked = new Set();
     const bodyCount = Math.min(currentLen - 1, trail.length - 1);
     for (let i = 1; i < bodyCount; i += 1) {
@@ -155,19 +163,16 @@ function buildGrowingSnakeRun(grid) {
       blocked.add(key(seg.x, seg.y));
     }
 
-    // Try avoiding body first; if completely boxed in, allow crossing body to never stall
-    let segmentPath = bfsToNearest(head, remaining, blocked, cols, rows);
-    if (!segmentPath) {
-      segmentPath = bfsToNearest(head, remaining, new Set(), cols, rows);
-    }
-    if (!segmentPath || segmentPath.length === 0) break;
+    let path = bfsToNearest(head, toEat, blocked, cols, rows);
+    if (!path) path = bfsToNearest(head, toEat, new Set(), cols, rows);
+    if (!path || !path.length) break;
 
-    for (const step of segmentPath) {
+    for (const step of path) {
       trail.push(step);
-      const t = trail.length - 1;
+      const t = trail.length - 1 - startOffset;
       const sk = key(step.x, step.y);
-      if (remaining.has(sk)) {
-        remaining.delete(sk);
+      if (toEat.has(sk)) {
+        toEat.delete(sk);
         eatenAt.set(sk, t);
         eatSteps.push(t);
         currentLen = Math.min(MAX_LEN, currentLen + 1);
@@ -175,14 +180,76 @@ function buildGrowingSnakeRun(grid) {
     }
   }
 
-  // Add a short victory glide so the fully grown snake stays visible before looping
-  const last = trail[trail.length - 1];
-  for (let i = 1; i <= 6; i += 1) {
-    const nx = Math.min(cols - 1, Math.max(0, last.x + (last.x < cols - 6 ? i : -i)));
-    trail.push({ x: nx, y: last.y });
+  const peakLen = currentLen;
+
+  // PHASE 2: Glide smoothly across all eaten cells to rebuild/re-plant every commit one by one
+  // As commits are rebuilt, the snake sheds its extra segments back down from peakLen -> START_LEN
+  const toPlant = new Set(eatenAt.keys());
+  const plantedAt = new Map();
+  const plantSteps = [];
+
+  // If currently standing on a cell to plant, step off 1 cell first so rebuilding visibly starts moving
+  const headAfterEat = trail[trail.length - 1];
+  if (toPlant.has(key(headAfterEat.x, headAfterEat.y))) {
+    const stepOff =
+      headAfterEat.x > 0
+        ? { x: headAfterEat.x - 1, y: headAfterEat.y }
+        : { x: headAfterEat.x + 1, y: headAfterEat.y };
+    trail.push(stepOff);
   }
 
-  return { trail, eatenAt, eatSteps, finalLen: currentLen, cols, rows };
+  while (toPlant.size > 0) {
+    const head = trail[trail.length - 1];
+    const blocked = new Set();
+    const plantedRatio = plantSteps.length / Math.max(1, eatenAt.size);
+    const liveLen = Math.max(START_LEN, Math.round(peakLen - plantedRatio * (peakLen - START_LEN)));
+    const bodyCount = Math.min(liveLen - 1, trail.length - 1);
+    for (let i = 1; i < bodyCount; i += 1) {
+      const seg = trail[trail.length - 1 - i];
+      blocked.add(key(seg.x, seg.y));
+    }
+
+    let path = bfsToNearest(head, toPlant, blocked, cols, rows);
+    if (!path) path = bfsToNearest(head, toPlant, new Set(), cols, rows);
+    if (!path || !path.length) break;
+
+    for (const step of path) {
+      trail.push(step);
+      const t = trail.length - 1 - startOffset;
+      const sk = key(step.x, step.y);
+      if (toPlant.has(sk)) {
+        toPlant.delete(sk);
+        plantedAt.set(sk, t);
+        plantSteps.push(t);
+      }
+    }
+  }
+
+  // PHASE 3: Return smoothly to exact start pose: (0,0) -> (1,0) -> (2,0)
+  // so 100% matches 0% pixel-for-pixel with zero reset or jump!
+  const endHead = trail[trail.length - 1];
+  if (endHead.x !== 0 || endHead.y !== 0) {
+    const homePath = bfsToNearest(endHead, new Set(["0,0"]), new Set(), cols, rows);
+    if (homePath) {
+      for (const step of homePath) trail.push(step);
+    }
+  }
+  trail.push({ x: 1, y: 0 });
+  trail.push({ x: 2, y: 0 });
+
+  const totalSteps = trail.length - 1 - startOffset;
+  return {
+    trail,
+    startOffset,
+    totalSteps,
+    eatenAt,
+    plantedAt,
+    eatSteps,
+    plantSteps,
+    peakLen,
+    cols,
+    rows,
+  };
 }
 
 function mixHex(hexA, hexB, ratio) {
@@ -198,14 +265,13 @@ function mixHex(hexA, hexB, ratio) {
 }
 
 function renderSvg(grid, run, theme) {
-  const { trail, eatenAt, eatSteps, finalLen, cols, rows } = run;
+  const { trail, startOffset, totalSteps, eatenAt, plantedAt, eatSteps, plantSteps, peakLen, cols, rows } = run;
   const cell = 16;
   const size = 12;
   const padX = 16;
   const padY = 16;
   const width = padX * 2 + cols * cell;
   const height = padY * 2 + rows * cell + 28;
-  const totalSteps = Math.max(1, trail.length - 1);
   const durationSec = Number(((totalSteps * STEP_MS) / 1000).toFixed(2));
   const pct = (step) => `${((step / totalSteps) * 100).toFixed(3)}%`;
 
@@ -216,7 +282,7 @@ function renderSvg(grid, run, theme) {
     `.s{will-change:transform,opacity}`,
   ];
 
-  // Grid cells + exact eat keyframes
+  // Grid cells: start green -> smoothly eaten (empty) -> smoothly rebuilt back to green!
   const cellRects = [];
   let cellId = 0;
   for (let x = 0; x < cols; x += 1) {
@@ -225,13 +291,16 @@ function renderSvg(grid, run, theme) {
       const px = padX + x * cell;
       const py = padY + y * cell;
       const k = `${x},${y}`;
-      if (lv > 0 && eatenAt.has(k)) {
+      if (lv > 0 && eatenAt.has(k) && plantedAt.has(k)) {
         const eatStep = eatenAt.get(k);
+        const plantStep = plantedAt.get(k);
         const id = `c${cellId++}`;
-        const pBefore = pct(Math.max(0, eatStep - 0.15));
-        const pAt = pct(Math.min(totalSteps, eatStep + 0.05));
+        const e0 = pct(Math.max(0, eatStep - 0.3));
+        const e1 = pct(Math.min(totalSteps, eatStep + 0.4));
+        const p0 = pct(Math.max(0, plantStep - 0.3));
+        const p1 = pct(Math.min(totalSteps, plantStep + 0.6));
         styles.push(
-          `@keyframes ${id}{0%,${pBefore}{fill:var(--c${lv})}${pAt},100%{fill:var(--ce)}}` +
+          `@keyframes ${id}{0%,${e0}{fill:var(--c${lv})}${e1},${p0}{fill:var(--ce)}${p1},100%{fill:var(--c${lv})}}` +
             `.${id}{fill:var(--c${lv});animation:${id} ${durationSec}s linear infinite}`,
         );
         cellRects.push(`<rect class="c ${id}" x="${px}" y="${py}" width="${size}" height="${size}"/>`);
@@ -241,40 +310,58 @@ function renderSvg(grid, run, theme) {
     }
   }
 
-  // Growing snake segments (0 = head, 1..finalLen-1 = body segments that unlock on each eat!)
+  // Growing & shedding snake segments (0 = head, 1..peakLen-1 = trailing segments)
+  const extraCount = Math.max(0, peakLen - START_LEN);
   const snakeRects = [];
-  for (let seg = finalLen - 1; seg >= 0; seg -= 1) {
-    const birthStep = seg < START_LEN ? 0 : eatSteps[seg - START_LEN] ?? 0;
-    const ratio = finalLen > 1 ? seg / (finalLen - 1) : 0;
-    const segSize = Number((13 - ratio * 4.6).toFixed(1));
+
+  for (let seg = peakLen - 1; seg >= 0; seg -= 1) {
+    const isExtra = seg >= START_LEN;
+    const birthStep = isExtra ? eatSteps[seg - START_LEN] ?? 0 : 0;
+    // Shed extra segments from tail tip inward (peakLen-1 first -> START_LEN last) as commits are rebuilt
+    let retireStep = totalSteps;
+    if (isExtra && plantSteps.length > 0) {
+      const shedRank = peakLen - 1 - seg; // 0 for longest tail tip, extraCount-1 for seg=START_LEN
+      const plantIdx = Math.min(
+        plantSteps.length - 1,
+        Math.floor(((shedRank + 1) / (extraCount + 1)) * plantSteps.length),
+      );
+      retireStep = plantSteps[plantIdx];
+    }
+
+    const ratio = peakLen > 1 ? seg / (peakLen - 1) : 0;
+    const segSize = Number((13 - ratio * 4.5).toFixed(1));
     const offset = Number(((size - segSize) / 2).toFixed(1));
-    const color = mixHex(theme.head, theme.tail, ratio * 0.85);
+    const color = mixHex(theme.head, theme.tail, ratio * 0.82);
     const radius = seg === 0 ? 3.5 : Number((3 - ratio * 1.1).toFixed(1));
 
-    const frames = [];
     const posAt = (t) => {
-      const idx = Math.max(0, t - seg);
+      const idx = Math.max(0, startOffset + t - seg);
       const pt = trail[idx];
       return { x: padX + pt.x * cell + offset, y: padY + pt.y * cell + offset };
     };
 
-    if (birthStep > 0) {
-      const p0 = posAt(birthStep);
-      frames.push(`0%{transform:translate(${p0.x}px,${p0.y}px);opacity:0}`);
-      frames.push(`${pct(Math.max(0, birthStep - 0.1))}{transform:translate(${p0.x}px,${p0.y}px);opacity:0}`);
-      frames.push(`${pct(birthStep)}{transform:translate(${p0.x}px,${p0.y}px);opacity:1}`);
-    } else {
-      const p0 = posAt(0);
-      frames.push(`0%{transform:translate(${p0.x}px,${p0.y}px);opacity:1}`);
-    }
-
-    let prev = posAt(birthStep);
-    for (let t = birthStep + 1; t <= totalSteps; t += 1) {
-      const cur = posAt(t);
-      if (cur.x !== prev.x || cur.y !== prev.y || t === totalSteps) {
+    const frames = [];
+    if (!isExtra) {
+      // Core 3 segments stay visible for the entire seamless 0% -> 100% loop
+      for (let t = 0; t <= totalSteps; t += 1) {
+        const cur = posAt(t);
         frames.push(`${pct(t)}{transform:translate(${cur.x}px,${cur.y}px);opacity:1}`);
-        prev = cur;
       }
+    } else {
+      // Extra segment: hidden before birthStep -> visible & following trail -> smoothly sheds at retireStep
+      const pb = posAt(birthStep);
+      frames.push(`0%{transform:translate(${pb.x}px,${pb.y}px);opacity:0}`);
+      frames.push(`${pct(Math.max(0, birthStep - 0.2))}{transform:translate(${pb.x}px,${pb.y}px);opacity:0}`);
+      frames.push(`${pct(birthStep)}{transform:translate(${pb.x}px,${pb.y}px);opacity:1}`);
+
+      for (let t = birthStep + 1; t <= retireStep; t += 1) {
+        const cur = posAt(t);
+        frames.push(`${pct(t)}{transform:translate(${cur.x}px,${cur.y}px);opacity:1}`);
+      }
+
+      const pr = posAt(retireStep);
+      frames.push(`${pct(Math.min(totalSteps, retireStep + 0.5))}{transform:translate(${pr.x}px,${pr.y}px);opacity:0}`);
+      frames.push(`100%{transform:translate(${pr.x}px,${pr.y}px);opacity:0}`);
     }
 
     styles.push(
@@ -286,19 +373,24 @@ function renderSvg(grid, run, theme) {
     );
   }
 
-  // Bottom progress bar synced to eaten contributions
+  // Bottom progress bar: fills smoothly as commits are eaten, then smoothly returns as commits are rebuilt!
   const barY = padY + rows * cell + 12;
   const barW = cols * cell;
   const barFrames = ["0%{transform:scaleX(0)}"];
   const totalEats = Math.max(1, eatSteps.length);
   eatSteps.forEach((step, idx) => {
-    const scale = ((idx + 1) / totalEats).toFixed(4);
-    barFrames.push(`${pct(step)}{transform:scaleX(${scale})}`);
+    barFrames.push(`${pct(step)}{transform:scaleX(${((idx + 1) / totalEats).toFixed(4)})}`);
   });
-  barFrames.push("100%{transform:scaleX(1)}");
+  const totalPlants = Math.max(1, plantSteps.length);
+  plantSteps.forEach((step, idx) => {
+    const remainingRatio = Math.max(0, 1 - (idx + 1) / totalPlants);
+    barFrames.push(`${pct(step)}{transform:scaleX(${remainingRatio.toFixed(4)})}`);
+  });
+  barFrames.push("100%{transform:scaleX(0)}");
+
   styles.push(
     `@keyframes bar{${barFrames.join("")}}` +
-      `.bar-bg{fill:var(--ce)}.bar-fg{fill:${theme.c2};transform-box:fill-box;transform-origin:left center;animation:bar ${durationSec}s linear infinite}`,
+      `.bar-bg{fill:var(--ce)}.bar-fg{fill:${theme.head};transform-box:fill-box;transform-origin:left center;animation:bar ${durationSec}s linear infinite}`,
   );
 
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}">
@@ -313,9 +405,19 @@ function renderSvg(grid, run, theme) {
 async function main() {
   console.log(`Fetching contribution calendar for ${USERNAME}...`);
   const grid = await fetchCalendar();
-  const run = buildGrowingSnakeRun(grid);
+  const run = buildSeamlessLoop(grid);
+
+  // Verify seamless loop seam: t=0 pose equals t=totalSteps pose for all 3 core segments
+  for (let seg = 0; seg < START_LEN; seg += 1) {
+    const a = run.trail[run.startOffset - seg];
+    const b = run.trail[run.startOffset + run.totalSteps - seg];
+    if (a.x !== b.x || a.y !== b.y) {
+      throw new Error(`Loop seam mismatch on seg ${seg}: start=(${a.x},${a.y}) end=(${b.x},${b.y})`);
+    }
+  }
+
   console.log(
-    `Computed growing snake: ${run.eatSteps.length} contributions eaten, grew from ${START_LEN} -> ${run.finalLen} segments over ${run.trail.length} steps.`,
+    `Seamless eat+rebuild loop: ate ${run.eatSteps.length} (3 -> ${run.peakLen} segs), rebuilt ${run.plantSteps.length} (${run.peakLen} -> 3 segs), ${run.totalSteps} total steps.`,
   );
 
   for (const theme of Object.values(THEMES)) {
