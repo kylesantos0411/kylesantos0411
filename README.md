@@ -32,8 +32,8 @@
 </picture>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/kylesantos0411/kylesantos0411/output/github-contribution-grid-snake-dark.svg">
-  <img src="https://raw.githubusercontent.com/kylesantos0411/kylesantos0411/output/github-contribution-grid-snake.svg" width="100%" alt="Contribution snake">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/kylesantos0411/kylesantos0411/refs/heads/output/github-contribution-grid-snake-dark.svg">
+  <img src="https://raw.githubusercontent.com/kylesantos0411/kylesantos0411/refs/heads/output/github-contribution-grid-snake.svg" width="100%" alt="Contribution snake">
 </picture>
 
 <p align="center">
