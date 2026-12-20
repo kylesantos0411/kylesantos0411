@@ -215,7 +215,7 @@ function renderSvg(grid, run, theme) {
   const padY = 16;
   const boardH = padY * 2 + rows * cell;
   const width = padX * 2 + cols * cell;
-  const height = boardH + 24;
+  const height = boardH;
   const durationSec = Number(((totalSteps * STEP_MS) / 1000).toFixed(2));
   const halfDelaySec = Number((durationSec / 2).toFixed(2));
   const pct = (step) => `${((step / totalSteps) * 100).toFixed(3)}%`;
@@ -379,21 +379,9 @@ function renderSvg(grid, run, theme) {
     `<path class="pac-bot" d="M0 0L6.6 0A6.6 6.6 0 1 1-6.6 0Z" fill="${theme.pacman}"/>` +
     `</g></g>`;
 
-  // 4. Dual Continuous Runner Track at bottom (Orange Snake beacon + Gold Pac-Man beacon 50% apart!)
-  const barY = boardH + 8;
-  const barW = cols * cell;
-  const pillW = Math.round(barW * 0.14);
-  styles.push(
-    `@keyframes runner{0%{transform:translateX(${-pillW}px)}100%{transform:translateX(${barW}px)}}` +
-      `.bar-bg{fill:var(--ce)}` +
-      `.bar-snake{fill:${theme.head};animation:runner ${durationSec}s linear infinite}` +
-      `.bar-pac{fill:${theme.pacman};animation:runner ${durationSec}s linear -${halfDelaySec}s infinite}`,
-  );
-
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}">
 <defs>
   <clipPath id="boardClip"><rect x="${padX - 2}" y="${padY - 4}" width="${cols * cell + 4}" height="${rows * cell + 8}" rx="4"/></clipPath>
-  <clipPath id="barClip"><rect x="${padX}" y="${barY}" width="${barW}" height="6" rx="3"/></clipPath>
 </defs>
 <style>${styles.join("")}</style>
 <g clip-path="url(#boardClip)">
@@ -402,11 +390,6 @@ function renderSvg(grid, run, theme) {
 ${ghostSvg("g2-move", theme.ghost2)}
 ${ghostSvg("g1-move", theme.ghost1)}
 ${pacmanSvg}
-</g>
-<rect class="bar-bg" x="${padX}" y="${barY}" width="${barW}" height="6" rx="3"/>
-<g clip-path="url(#barClip)">
-  <rect class="bar-snake" x="${padX}" y="${barY}" width="${pillW}" height="6" rx="3"/>
-  <rect class="bar-pac" x="${padX}" y="${barY}" width="${pillW}" height="6" rx="3"/>
 </g>
 </svg>`;
 }
