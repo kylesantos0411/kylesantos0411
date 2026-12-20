@@ -216,9 +216,8 @@ function renderSvg(grid, run, theme) {
   const padX = 16;
   const padY = 16;
   const boardBottom = padY + rows * cell;
-  const cannonY = boardBottom + 6;
   const width = padX * 2 + cols * cell;
-  const height = boardBottom + 22;
+  const height = boardBottom + padY;
   const durationSec = Number(((totalSteps * STEP_MS) / 1000).toFixed(2));
   const halfDelaySec = Number((durationSec / 2).toFixed(2));
   const halfSteps = totalSteps / 2;
@@ -228,7 +227,7 @@ function renderSvg(grid, run, theme) {
     `:root{--cb:${theme.cb};--ce:${theme.ce};--c1:${theme.c1};--c2:${theme.c2};--c3:${theme.c3};--c4:${theme.c4};}`,
     `svg{shape-rendering:geometricPrecision}`,
     `.c{fill:var(--ce);stroke:var(--cb);stroke-width:1px;rx:2.5px;ry:2.5px}`,
-    `.s,.pm,.gh,.cn,.ls{will-change:transform,opacity}`,
+    `.s,.pm,.gh{will-change:transform,opacity}`,
     `@keyframes chompTop{0%{transform:rotate(-34deg)}100%{transform:rotate(-2deg)}}`,
     `@keyframes chompBot{0%{transform:rotate(34deg)}100%{transform:rotate(2deg)}}`,
     `.pac-top{animation:chompTop 0.24s ease-in-out infinite alternate}`,
@@ -415,47 +414,6 @@ function renderSvg(grid, run, theme) {
     `<path class="pac-bot" d="M0 0L6.6 0A6.6 6.6 0 1 1-6.6 0Z" fill="${theme.pacman}"/>` +
     `</g></g>`;
 
-  // 4. Space Invaders Pixel Laser Cannon gliding along the bottom lane & firing upward at peak commits!
-  let cannonMarkup = "";
-  const laserMarkup = [];
-  if (spacedPeaks.length > 0) {
-    const startX = spacedPeaks[0].px;
-    const cnFrames = [`0%{transform:translate(${startX}px,${cannonY}px)}`];
-    spacedPeaks.forEach((ev, idx) => {
-      const arrive = Math.max(0.5, ev.plantStep - 3);
-      const hold = Math.min(totalSteps - 0.5, ev.plantStep + 1);
-      cnFrames.push(`${pct(arrive)}{transform:translate(${ev.px}px,${cannonY}px)}`);
-      cnFrames.push(`${pct(hold)}{transform:translate(${ev.px}px,${cannonY}px)}`);
-
-      // Laser bolt fires from cannonY up to ev.py right at ev.plantStep
-      const fireStart = Math.max(0.1, ev.plantStep - 2.2);
-      const hitAt = ev.plantStep;
-      const fadeAt = Math.min(totalSteps - 0.1, hitAt + 0.5);
-      const lid = `ls${idx}`;
-      styles.push(
-        `@keyframes ${lid}{` +
-          `0%,${pct(Math.max(0, fireStart - 0.2))}{transform:translate(${ev.px}px,${cannonY - 4}px);opacity:0}` +
-          `${pct(fireStart)}{transform:translate(${ev.px}px,${cannonY - 4}px);opacity:1}` +
-          `${pct(hitAt)}{transform:translate(${ev.px}px,${ev.py}px);opacity:1}` +
-          `${pct(fadeAt)},100%{transform:translate(${ev.px}px,${ev.py}px);opacity:0}` +
-          `}.${lid}{fill:${theme.laser};animation:${lid} ${durationSec}s linear infinite}`,
-      );
-      laserMarkup.push(`<rect class="ls ${lid}" x="-1.2" y="-5" width="2.4" height="10" rx="1.2"/>`);
-    });
-    cnFrames.push(`100%{transform:translate(${startX}px,${cannonY}px)}`);
-
-    styles.push(
-      `@keyframes cnMove{${cnFrames.join("")}}` +
-        `.cn-move{animation:cnMove ${durationSec}s ease-in-out infinite}`,
-    );
-    // Crisp retro Space Invaders pixel turret centered at (0,0)
-    cannonMarkup =
-      `<g class="cn cn-move">` +
-      `<path d="M-7 4h14v-3h-2v-2h-3v-3h-4v3h-3v2h-2z" fill="${theme.cannon}"/>` +
-      `<rect x="-1.2" y="-5.5" width="2.4" height="2.2" rx="0.6" fill="${theme.laser}"/>` +
-      `</g>`;
-  }
-
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}">
 <defs>
   <clipPath id="boardClip"><rect x="${padX - 2}" y="${padY - 4}" width="${cols * cell + 4}" height="${rows * cell + 8}" rx="4"/></clipPath>
@@ -464,12 +422,10 @@ function renderSvg(grid, run, theme) {
 <g clip-path="url(#boardClip)">
 <g>${cellRects.join("")}</g>
 <g>${snakeRects.join("")}</g>
-${laserMarkup.join("")}
 ${ghostSvg("g2-move", "g2-body")}
 ${ghostSvg("g1-move", "g1-body")}
 ${pacmanSvg}
 </g>
-${cannonMarkup}
 </svg>`;
 }
 
