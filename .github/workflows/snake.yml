@@ -16,13 +16,20 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Generate snake SVGs
-        uses: Platane/snk/svg-only@v3
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
         with:
-          github_user_name: ${{ github.repository_owner }}
-          outputs: |
-            dist/github-contribution-grid-snake.svg?palette=github-light&color_snake=%23ff4f00
-            dist/github-contribution-grid-snake-dark.svg?palette=github-dark&color_snake=%23ff4f00
+          node-version: "22"
+
+      - name: Generate growing contribution snake SVGs
+        run: node scripts/generate-snake.mjs
+        env:
+          GITHUB_USER_NAME: ${{ github.repository_owner }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SNAKE_OUT_DIR: dist
 
       - name: Push to output branch
         uses: crazy-max/ghaction-github-pages@v4
