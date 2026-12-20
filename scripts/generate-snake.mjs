@@ -187,27 +187,30 @@ function buildRelay(grid) {
     }
   }
 
-  // Exit smoothly off the right edge: walk right to x = cols - 1, then extend past cols + snakeLen + 1
+  // Exit smoothly off the right edge; Pac-Man enters the VERY INSTANT Snake's head exits x = cols!
   const lastSnake = snakeTrail[snakeTrail.length - 1];
+  let snakeHeadExitStep = snakeTrail.length - 1 - snakeOffset;
   for (let x = lastSnake.x + 1; x <= cols + snakeLen + 1; x += 1) {
     snakeTrail.push({ x, y: lastSnake.y });
+    if (x === cols) {
+      snakeHeadExitStep = snakeTrail.length - 1 - snakeOffset;
+    }
   }
   const snakeEndStep = snakeTrail.length - 1 - snakeOffset;
 
   // =========================================================================
-  // ACT 2: PAC-MAN + 2 GHOSTS (Blinky & Inky) enter from off-right (cols, 3),
-  // sweep across every commit cell restoring them back to green behind Pac-Man,
-  // then exit cleanly off the left edge (-1 -> -9)!
+  // ACT 2: PAC-MAN + 2 GHOSTS (Blinky & Inky) enter IMMEDIATELY as Snake's head exits!
   // =========================================================================
-  const pacStartStep = snakeEndStep + 2; // tiny 2-step dramatic beat between acts
-  const pacTrail = [{ x: cols + 1, y: 3 }, { x: cols, y: 3 }];
+  const pacStartStep = snakeHeadExitStep;
+  const pacStartRow = lastSnake.y === 3 ? 4 : 3; // avoid colliding with Snake's exiting tail row
+  const pacTrail = [{ x: cols, y: pacStartRow }];
   const toPlant = new Set(eatenAt.keys());
   const plantedAt = new Map();
   const plantSteps = [];
 
-  // Enter board at (cols - 1, 3)
-  pacTrail.push({ x: cols - 1, y: 3 });
-  const enterKey = key(cols - 1, 3);
+  // Enter board at (cols - 1, pacStartRow)
+  pacTrail.push({ x: cols - 1, y: pacStartRow });
+  const enterKey = key(cols - 1, pacStartRow);
   if (toPlant.has(enterKey)) {
     toPlant.delete(enterKey);
     const gt = pacStartStep + (pacTrail.length - 1);
@@ -231,13 +234,13 @@ function buildRelay(grid) {
     }
   }
 
-  // Exit smoothly off the left edge so Pac-Man + both trailing ghosts (lag 3 & 6) clear x = -1
+  // Exit straight off the left edge; loop wraps INSTANTLY back to Snake entering (0,0) as soon as Pac-Man clears!
   const lastPac = pacTrail[pacTrail.length - 1];
-  for (let x = lastPac.x - 1; x >= -9; x -= 1) {
+  for (let x = lastPac.x - 1; x >= -2; x -= 1) {
     pacTrail.push({ x, y: lastPac.y });
   }
 
-  const totalSteps = pacStartStep + (pacTrail.length - 1) + 3; // brief breath before seamless loop
+  const totalSteps = Math.max(snakeEndStep, pacStartStep + (pacTrail.length - 1));
   return {
     cols,
     rows,
