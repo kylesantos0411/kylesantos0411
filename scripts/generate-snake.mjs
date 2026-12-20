@@ -25,6 +25,7 @@ const THEMES = {
     scared: "#2563eb",
     cannon: "#18191d",
     laser: "#ff4f00",
+    spark: "#ffd000",
   },
   dark: {
     file: "github-contribution-grid-snake-dark.svg",
@@ -42,6 +43,7 @@ const THEMES = {
     scared: "#3b82f6",
     cannon: "#e6edf3",
     laser: "#32d7ff",
+    spark: "#ffd000",
   },
 };
 
@@ -69,7 +71,7 @@ async function fetchCalendar() {
     headers: {
       Authorization: `bearer ${TOKEN}`,
       "Content-Type": "application/json",
-      "User-Agent": "arcade-contribution-relay",
+      "User-Agent": "arcade-3in1-contribution-relay",
     },
     body: JSON.stringify({ query, variables: { login: USERNAME } }),
   });
@@ -216,8 +218,9 @@ function renderSvg(grid, run, theme) {
   const padX = 16;
   const padY = 16;
   const boardBottom = padY + rows * cell;
+  const cannonY = boardBottom + 10;
   const width = padX * 2 + cols * cell;
-  const height = boardBottom + padY;
+  const height = boardBottom + 24;
   const durationSec = Number(((totalSteps * STEP_MS) / 1000).toFixed(2));
   const halfDelaySec = Number((durationSec / 2).toFixed(2));
   const halfSteps = totalSteps / 2;
@@ -227,7 +230,7 @@ function renderSvg(grid, run, theme) {
     `:root{--cb:${theme.cb};--ce:${theme.ce};--c1:${theme.c1};--c2:${theme.c2};--c3:${theme.c3};--c4:${theme.c4};}`,
     `svg{shape-rendering:geometricPrecision}`,
     `.c{fill:var(--ce);stroke:var(--cb);stroke-width:1px;rx:2.5px;ry:2.5px}`,
-    `.s,.pm,.gh{will-change:transform,opacity}`,
+    `.s,.pm,.gh,.cn,.ls{will-change:transform,opacity}`,
     `@keyframes chompTop{0%{transform:rotate(-34deg)}100%{transform:rotate(-2deg)}}`,
     `@keyframes chompBot{0%{transform:rotate(34deg)}100%{transform:rotate(2deg)}}`,
     `.pac-top{animation:chompTop 0.24s ease-in-out infinite alternate}`,
@@ -236,9 +239,48 @@ function renderSvg(grid, run, theme) {
     `.gh-bob{animation:ghostBob 0.36s ease-in-out infinite}`,
   ];
 
-  // 1. Grid cells + collect peak (Power Pellet) events when Pac-Man rebuilds darkest commits
+  // Pick up to 6 well-spaced peak (level >= 3) commits for the Cannon to shoot & pre-rebuild EARLY!
+  // Cannon shoots each target at 45% of the empty gap (~36 steps AFTER Snake eats it, ~44 steps BEFORE Pac-Man arrives!)
+  const candidates = [];
+  for (let x = 0; x < cols; x += 1) {
+    for (let y = 0; y < grid[x].length; y += 1) {
+      const lv = grid[x][y].level;
+      const k = `${x},${y}`;
+      if (lv >= 3 && eatenAt.has(k)) {
+        const eatStep = eatenAt.get(k);
+        const pacStep = (eatStep + halfSteps) % totalSteps;
+        // Shoot right in the empty window: 45% of halfSteps after Snake ate it -> ~44 steps BEFORE Pac-Man arrives!
+        const shootStep = (eatStep + halfSteps * 0.45) % totalSteps;
+        candidates.push({
+          key: k,
+          x,
+          y,
+          lv,
+          eatStep,
+          shootStep,
+          pacStep,
+          px: padX + x * cell + size / 2,
+          py: padY + y * cell + size / 2,
+        });
+      }
+    }
+  }
+
+  candidates.sort((a, b) => a.shootStep - b.shootStep);
+  const cannonTargets = [];
+  for (const ev of candidates) {
+    if (ev.shootStep < 6 || ev.shootStep > totalSteps - 8) continue;
+    if (cannonTargets.length === 0 || ev.shootStep - cannonTargets[cannonTargets.length - 1].shootStep >= 14) {
+      cannonTargets.push(ev);
+    }
+    if (cannonTargets.length >= 6) break;
+  }
+  const shotByKey = new Map(cannonTargets.map((ev) => [ev.key, ev]));
+
+  // 1. Grid cells:
+  //    - Cannon targets: Snake eats -> empty -> CANNON ZAPS EARLY (gold flash -> green!) -> Pac-Man arrives later & triggers Blue Ghosts!
+  //    - Normal commits: Snake eats -> empty -> Pac-Man rebuilds green!
   const cellRects = [];
-  const peakEvents = [];
   let cellId = 0;
 
   for (let x = 0; x < cols; x += 1) {
@@ -249,28 +291,32 @@ function renderSvg(grid, run, theme) {
       const k = `${x},${y}`;
       if (lv > 0 && eatenAt.has(k)) {
         const eatStep = eatenAt.get(k);
-        const plantStep = eatStep < halfSteps ? eatStep + halfSteps : eatStep - halfSteps;
-        if (lv >= 3) {
-          peakEvents.push({ x, y, lv, plantStep, px: px + size / 2, py: py + size / 2 });
-        }
-
+        const shot = shotByKey.get(k);
+        const restoreStep = shot ? shot.shootStep : (eatStep + halfSteps) % totalSteps;
         const id = `c${cellId++}`;
-        if (eatStep < halfSteps) {
+
+        if (eatStep < restoreStep) {
+          // Green 0 -> eatStep, Empty eatStep -> restoreStep, (optional gold hit flash), Green restoreStep -> 100%
           const e0 = pct(Math.max(0, eatStep - 0.2));
           const e1 = pct(Math.min(totalSteps, eatStep + 0.3));
-          const p0 = pct(Math.max(0, plantStep - 0.2));
-          const p1 = pct(Math.min(totalSteps, plantStep + 0.35));
+          const r0 = pct(Math.max(0, restoreStep - 0.2));
+          const rFlash = pct(Math.min(totalSteps, restoreStep + 0.15));
+          const r1 = pct(Math.min(totalSteps, restoreStep + 0.7));
+          const mid = shot ? `${rFlash}{fill:${theme.spark}}` : "";
           styles.push(
-            `@keyframes ${id}{0%,${e0}{fill:var(--c${lv})}${e1},${p0}{fill:var(--ce)}${p1},100%{fill:var(--c${lv})}}` +
+            `@keyframes ${id}{0%,${e0}{fill:var(--c${lv})}${e1},${r0}{fill:var(--ce)}${mid}${r1},100%{fill:var(--c${lv})}}` +
               `.${id}{fill:var(--c${lv});animation:${id} ${durationSec}s linear infinite}`,
           );
         } else {
-          const p0 = pct(Math.max(0, plantStep - 0.2));
-          const p1 = pct(Math.min(totalSteps, plantStep + 0.35));
+          // Empty 0 -> restoreStep, (optional gold hit flash), Green restoreStep -> eatStep, Empty eatStep -> 100%
+          const r0 = pct(Math.max(0, restoreStep - 0.2));
+          const rFlash = pct(Math.min(totalSteps, restoreStep + 0.15));
+          const r1 = pct(Math.min(totalSteps, restoreStep + 0.7));
           const e0 = pct(Math.max(0, eatStep - 0.2));
           const e1 = pct(Math.min(totalSteps, eatStep + 0.3));
+          const mid = shot ? `${rFlash}{fill:${theme.spark}}` : "";
           styles.push(
-            `@keyframes ${id}{0%,${p0}{fill:var(--ce)}${p1},${e0}{fill:var(--c${lv})}${e1},100%{fill:var(--ce)}}` +
+            `@keyframes ${id}{0%,${r0}{fill:var(--ce)}${mid}${r1},${e0}{fill:var(--c${lv})}${e1},100%{fill:var(--ce)}}` +
               `.${id}{fill:var(--ce);animation:${id} ${durationSec}s linear infinite}`,
           );
         }
@@ -279,17 +325,6 @@ function renderSvg(grid, run, theme) {
         cellRects.push(`<rect class="c" x="${px}" y="${py}" width="${size}" height="${size}"/>`);
       }
     }
-  }
-
-  // Filter power-pellet events spaced at least 14 steps apart so ghost scares & cannon shots feel crisp
-  peakEvents.sort((a, b) => a.plantStep - b.plantStep);
-  const spacedPeaks = [];
-  for (const ev of peakEvents) {
-    if (ev.plantStep < 8 || ev.plantStep > totalSteps - 10) continue;
-    if (spacedPeaks.length === 0 || ev.plantStep - spacedPeaks[spacedPeaks.length - 1].plantStep >= 14) {
-      spacedPeaks.push(ev);
-    }
-    if (spacedPeaks.length >= 6) break;
   }
 
   // 2. Growing Snake (phase 0% -> 100%, grows 3 -> 20 segments)
@@ -378,14 +413,20 @@ function renderSvg(grid, run, theme) {
       `.g2-move{animation:pmMove ${durationSec}s linear -${ghost2Delay}s infinite}`,
   );
 
-  // Build Power-Pellet frightened blue ghost color keyframes
+  // Power-Pellet ghost scare when Pac-Man reaches those laser-charged commits later
+  const scareEvents = [...cannonTargets].sort((a, b) => a.pacStep - b.pacStep);
   const buildGhostScareCss = (cls, baseColor) => {
-    if (!spacedPeaks.length) return `.${cls}{fill:${baseColor}}`;
+    const clean = [];
+    for (const ev of scareEvents) {
+      if (ev.pacStep < 4 || ev.pacStep > totalSteps - 10) continue;
+      if (!clean.length || ev.pacStep - clean[clean.length - 1].pacStep >= 12) clean.push(ev);
+    }
+    if (!clean.length) return `.${cls}{fill:${baseColor}}`;
     const kf = [`0%{fill:${baseColor}}`];
-    for (const ev of spacedPeaks) {
-      const s0 = Math.max(0.2, ev.plantStep - 0.2);
-      const s1 = Math.min(totalSteps - 1, ev.plantStep + 0.2);
-      const sEnd = Math.min(totalSteps - 0.5, ev.plantStep + 8);
+    for (const ev of clean) {
+      const s0 = Math.max(0.2, ev.pacStep - 0.2);
+      const s1 = Math.min(totalSteps - 1, ev.pacStep + 0.2);
+      const sEnd = Math.min(totalSteps - 0.5, ev.pacStep + 7);
       const sBack = Math.min(totalSteps - 0.1, sEnd + 0.4);
       kf.push(`${pct(s0)}{fill:${baseColor}}`);
       kf.push(`${pct(s1)}{fill:${theme.scared}}`);
@@ -414,6 +455,46 @@ function renderSvg(grid, run, theme) {
     `<path class="pac-bot" d="M0 0L6.6 0A6.6 6.6 0 1 1-6.6 0Z" fill="${theme.pacman}"/>` +
     `</g></g>`;
 
+  // 4. Space Invaders Cannon shooting EMPTY peak cells ~44 steps EARLY (before Pac-Man arrives!)
+  let cannonMarkup = "";
+  const laserMarkup = [];
+  if (cannonTargets.length > 0) {
+    const startX = cannonTargets[0].px;
+    const cnFrames = [`0%{transform:translate(${startX}px,${cannonY}px)}`];
+    cannonTargets.forEach((ev, idx) => {
+      const arrive = Math.max(0.5, ev.shootStep - 3);
+      const hold = Math.min(totalSteps - 0.5, ev.shootStep + 1);
+      cnFrames.push(`${pct(arrive)}{transform:translate(${ev.px}px,${cannonY}px)}`);
+      cnFrames.push(`${pct(hold)}{transform:translate(${ev.px}px,${cannonY}px)}`);
+
+      // Laser bolt travels from cannon nozzle up to empty cell (ev.px, ev.py) -> gold flash -> green commit!
+      const fireStart = Math.max(0.1, ev.shootStep - 2.0);
+      const hitAt = ev.shootStep;
+      const fadeAt = Math.min(totalSteps - 0.1, hitAt + 0.35);
+      const lid = `ls${idx}`;
+      styles.push(
+        `@keyframes ${lid}{` +
+          `0%,${pct(Math.max(0, fireStart - 0.15))}{transform:translate(${ev.px}px,${cannonY - 5}px);opacity:0}` +
+          `${pct(fireStart)}{transform:translate(${ev.px}px,${cannonY - 5}px);opacity:1}` +
+          `${pct(hitAt)}{transform:translate(${ev.px}px,${ev.py}px);opacity:1}` +
+          `${pct(fadeAt)},100%{transform:translate(${ev.px}px,${ev.py}px);opacity:0}` +
+          `}.${lid}{fill:${theme.laser};animation:${lid} ${durationSec}s linear infinite}`,
+      );
+      laserMarkup.push(`<rect class="ls ${lid}" x="-1.3" y="-5" width="2.6" height="10" rx="1.3"/>`);
+    });
+    cnFrames.push(`100%{transform:translate(${startX}px,${cannonY}px)}`);
+
+    styles.push(
+      `@keyframes cnMove{${cnFrames.join("")}}` +
+        `.cn-move{animation:cnMove ${durationSec}s ease-in-out infinite}`,
+    );
+    cannonMarkup =
+      `<g class="cn cn-move">` +
+      `<path d="M-8 4h16v-3.2h-2.2v-2.2h-3.4v-3h-4.8v3h-3.4v2.2h-2.2z" fill="${theme.cannon}"/>` +
+      `<rect x="-1.4" y="-6" width="2.8" height="2.4" rx="0.6" fill="${theme.laser}"/>` +
+      `</g>`;
+  }
+
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}">
 <defs>
   <clipPath id="boardClip"><rect x="${padX - 2}" y="${padY - 4}" width="${cols * cell + 4}" height="${rows * cell + 8}" rx="4"/></clipPath>
@@ -422,10 +503,12 @@ function renderSvg(grid, run, theme) {
 <g clip-path="url(#boardClip)">
 <g>${cellRects.join("")}</g>
 <g>${snakeRects.join("")}</g>
+${laserMarkup.join("")}
 ${ghostSvg("g2-move", "g2-body")}
 ${ghostSvg("g1-move", "g1-body")}
 ${pacmanSvg}
 </g>
+${cannonMarkup}
 </svg>`;
 }
 
@@ -435,7 +518,7 @@ async function main() {
   const run = buildSimultaneousLoop(grid);
 
   console.log(
-    `3-in-1 Arcade Loop (Snake + Pac-Man Power Pellets + Space Invaders Cannon): ${run.eatSteps.length} commits, Snake 3 -> ${run.snakeLen} segs, ${run.totalSteps} steps (${((run.totalSteps * STEP_MS) / 1000).toFixed(1)}s cycle).`,
+    `3-Stage Arcade Loop (Snake -> Early Cannon Pre-Charge -> Pac-Man + Power-Pellet Ghosts): ${run.eatSteps.length} commits, Snake 3 -> ${run.snakeLen} segs, ${run.totalSteps} steps (${((run.totalSteps * STEP_MS) / 1000).toFixed(1)}s cycle).`,
   );
 
   for (const theme of Object.values(THEMES)) {
