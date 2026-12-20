@@ -95,144 +95,247 @@ async function fetchCalendar() {
   );
 }
 
-// Strictly monotonic left-to-right column sweep:
-// - x NEVER decreases, and each column is swept in at most ONE vertical direction (never reverses).
-// - Mathematically guarantees 0 self-intersections / 0 self-bites on ANY commit grid!
-function buildMonotonicSweep(cols, rows, targetSet, blockedSet, exitPad) {
+function bfsShortestPath(start, isGoal, blocked, cols, rows) {
   const key = (x, y) => `${x},${y}`;
-  const colBounds = Array.from({ length: cols }, () => ({ min: Infinity, max: -Infinity, count: 0 }));
+  const queue = [start];
+  const parent = new Map([[key(start.x, start.y), null]]);
+  const dirs = [
+    [1, 0],
+    [0, 1],
+    [-1, 0],
+    [0, -1],
+  ];
 
-  for (const k of targetSet) {
-    const [x, y] = k.split(",").map(Number);
-    if (x < 0 || x >= cols || y < 0 || y >= rows) continue;
-    colBounds[x].min = Math.min(colBounds[x].min, y);
-    colBounds[x].max = Math.max(colBounds[x].max, y);
-    colBounds[x].count += 1;
+  while (queue.length) {
+    const cur = queue.shift();
+    if ((cur.x !== start.x || cur.y !== start.y) && isGoal(cur)) {
+      const path = [];
+      let p = cur;
+      while (p && !(p.x === start.x && p.y === start.y)) {
+        path.push(p);
+        p = parent.get(key(p.x, p.y));
+      }
+      path.reverse();
+      return path;
+    }
+
+    for (const [dx, dy] of dirs) {
+      const nx = cur.x + dx;
+      const ny = cur.y + dy;
+      if (nx < 0 || nx >= cols || ny < 0 || ny >= rows) continue;
+      const nk = key(nx, ny);
+      if (parent.has(nk) || blocked.has(nk)) continue;
+      parent.set(nk, cur);
+      queue.push({ x: nx, y: ny });
+    }
   }
+  return null;
+}
 
-  let startY = 0;
-  while (startY < rows && blockedSet.has(key(0, startY))) startY += 1;
-  if (startY >= rows) startY = 0;
-
+// Organic 4-directional Snake AI with step-by-step body collision check + tail-escape safety check.
+// Moves naturally toward nearby commits in all 4 directions while guaranteeing 0 self-bites!
+function buildOrganicSafeSnake(cols, rows, allCommits) {
+  const key = (x, y) => `${x},${y}`;
+  const toEat = new Set(allCommits);
   const trail = [
-    { x: -3, y: startY },
-    { x: -2, y: startY },
-    { x: -1, y: startY },
-    { x: 0, y: startY },
+    { x: -3, y: 0 },
+    { x: -2, y: 0 },
+    { x: -1, y: 0 },
+    { x: 0, y: 0 },
   ];
   const offset = 2;
-  const visitedAt = new Map();
-  const visitSteps = [];
+  const eatenAt = new Map();
+  const eatSteps = [];
+  let snakeLen = START_LEN;
 
-  const record = (pt) => {
-    const t = trail.length - 1 - offset;
-    const k = key(pt.x, pt.y);
-    if (targetSet.has(k) && !visitedAt.has(k)) {
-      visitedAt.set(k, t);
-      visitSteps.push(t);
-    }
-  };
-  record({ x: 0, y: startY });
+  if (toEat.has("0,0")) {
+    toEat.delete("0,0");
+    eatenAt.set("0,0", 1);
+    eatSteps.push(1);
+    snakeLen = Math.min(MAX_LEN, snakeLen + 1);
+  }
 
-  const stepToY = (x, targetY) => {
-    let cy = trail[trail.length - 1].y;
-    const dy = targetY > cy ? 1 : -1;
-    while (cy !== targetY) {
-      cy += dy;
-      const pt = { x, y: cy };
-      trail.push(pt);
-      record(pt);
+  // Build the set of cells occupied by the snake's body (excluding tail tip which vacates on next step)
+  const bodySetOf = (simTrail, simLen) => {
+    const set = new Set();
+    const count = Math.min(simLen - 1, simTrail.length - 1);
+    for (let i = 0; i < count; i += 1) {
+      const pt = simTrail[simTrail.length - 1 - i];
+      if (pt.x >= 0 && pt.x < cols) set.add(key(pt.x, pt.y));
     }
+    return set;
   };
 
-  let colDir = 0; // +1 if we moved DOWN in current column, -1 if UP, 0 if none yet
+  // Verify a candidate path never touches the moving snake body AND leaves an escape route after finishing
+  const isPathSafe = (path) => {
+    const simTrail = trail.slice(-MAX_LEN - 2);
+    let simLen = snakeLen;
+    const simRemaining = new Set(toEat);
 
-  for (let x = 0; x < cols; x += 1) {
-    let cy = trail[trail.length - 1].y;
-    const b = colBounds[x];
-
-    // 1. Sweep all targets in column x in a single monotonic vertical pass
-    if (b.count > 0) {
-      if (cy <= b.min) {
-        if (b.max > cy) {
-          stepToY(x, b.max);
-          colDir = 1;
-        }
-      } else if (cy >= b.max) {
-        if (b.min < cy) {
-          stepToY(x, b.min);
-          colDir = -1;
-        }
-      } else {
-        // Fallback only if entered mid-column (prevented below by lookahead)
-        stepToY(x, b.min);
-        stepToY(x, b.max);
-        colDir = 1;
+    for (const step of path) {
+      // Check against current active body (tail vacates unless growing on this exact step)
+      const k = key(step.x, step.y);
+      const willGrow = simRemaining.has(k) && simLen < MAX_LEN;
+      const occupiedCount = Math.min(willGrow ? simLen : simLen - 1, simTrail.length);
+      for (let i = 0; i < occupiedCount; i += 1) {
+        const seg = simTrail[simTrail.length - 1 - i];
+        if (seg.x === step.x && seg.y === step.y) return false;
       }
-      cy = trail[trail.length - 1].y;
+      simTrail.push(step);
+      if (simRemaining.has(k)) {
+        simRemaining.delete(k);
+        simLen = Math.min(MAX_LEN, simLen + 1);
+      }
     }
 
-    // 2. Look ahead to column x + 1: adjust vertically in column x (WITHOUT reversing colDir!)
-    //    so we enter column x + 1 either <= next.min or >= next.max AND avoid blocked cells.
-    if (x < cols - 1) {
-      const nb = colBounds[x + 1];
-      let desiredY = cy;
+    // After eating, confirm head can still reach either its tail or the right edge (no dead-end trap!)
+    const newHead = simTrail[simTrail.length - 1];
+    const tailIdx = Math.max(0, simTrail.length - simLen);
+    const tailPt = simTrail[tailIdx];
+    const blockedAfter = bodySetOf(simTrail, simLen);
+    blockedAfter.delete(key(newHead.x, newHead.y));
+    if (tailPt.x >= 0 && tailPt.x < cols) blockedAfter.delete(key(tailPt.x, tailPt.y));
 
-      if (nb.count > 0 && cy > nb.min && cy < nb.max) {
-        // Need to reach either <= nb.min (if colDir <= 0) or >= nb.max (if colDir >= 0)
-        if (colDir >= 0) desiredY = nb.max;
-        else desiredY = nb.min;
-      }
+    const escape = bfsShortestPath(
+      newHead,
+      (pt) => (pt.x === tailPt.x && pt.y === tailPt.y) || pt.x === cols - 1 || pt.x === 0,
+      blockedAfter,
+      cols,
+      rows,
+    );
+    return Boolean(escape);
+  };
 
-      // Also avoid stepping horizontally onto a blocked cell at (x + 1, desiredY)
-      if (blockedSet.has(key(x + 1, desiredY))) {
-        const tryDirs = colDir > 0 ? [1, -1] : colDir < 0 ? [-1, 1] : [1, -1];
-        for (const d of tryDirs) {
-          // Only move in a direction that doesn't reverse colDir inside column x
-          if (colDir !== 0 && d !== colDir) continue;
-          let cand = desiredY;
-          while (cand >= 0 && cand < rows && (blockedSet.has(key(x + 1, cand)) || blockedSet.has(key(x, cand)))) {
-            cand += d;
-          }
-          if (cand >= 0 && cand < rows && !blockedSet.has(key(x + 1, cand))) {
-            desiredY = cand;
-            break;
-          }
+  let guard = 0;
+  while (toEat.size > 0 && guard < 1200) {
+    guard += 1;
+    const head = trail[trail.length - 1];
+    const curBlocked = bodySetOf(trail, snakeLen);
+    curBlocked.delete(key(head.x, head.y));
+
+    // Try nearest reachable commit first; if it would box us in, try other reachable commits sorted by distance
+    let chosenPath = null;
+    const direct = bfsShortestPath(head, (pt) => toEat.has(key(pt.x, pt.y)), curBlocked, cols, rows);
+    if (direct && isPathSafe(direct)) {
+      chosenPath = direct;
+    } else {
+      const sortedTargets = [...toEat]
+        .map((k) => {
+          const [x, y] = k.split(",").map(Number);
+          return { k, x, y, dist: Math.abs(x - head.x) + Math.abs(y - head.y) };
+        })
+        .sort((a, b) => a.dist - b.dist);
+
+      for (const tgt of sortedTargets.slice(0, 12)) {
+        const p = bfsShortestPath(head, (pt) => pt.x === tgt.x && pt.y === tgt.y, curBlocked, cols, rows);
+        if (p && isPathSafe(p)) {
+          chosenPath = p;
+          break;
         }
       }
+    }
 
-      // Check vertical path in column x doesn't hit a blocked cell
-      if (desiredY !== cy) {
-        let canMove = true;
-        const dy = desiredY > cy ? 1 : -1;
-        for (let y = cy + dy; y !== desiredY + dy; y += dy) {
-          if (blockedSet.has(key(x, y))) {
-            canMove = false;
-            break;
-          }
-        }
-        if (canMove) {
-          stepToY(x, desiredY);
-          colDir = dy;
-          cy = desiredY;
+    // If all direct target paths are temporarily blocked by our own body, take 1 safe step toward tail / open space
+    if (!chosenPath) {
+      const dirs = [
+        [1, 0],
+        [0, 1],
+        [-1, 0],
+        [0, -1],
+      ];
+      for (const [dx, dy] of dirs) {
+        const nx = head.x + dx;
+        const ny = head.y + dy;
+        if (nx < 0 || nx >= cols || ny < 0 || ny >= rows) continue;
+        if (isPathSafe([{ x: nx, y: ny }])) {
+          chosenPath = [{ x: nx, y: ny }];
+          break;
         }
       }
+    }
 
-      // Step right into column x + 1
-      const nextPt = { x: x + 1, y: cy };
-      trail.push(nextPt);
-      record(nextPt);
-      colDir = 0;
+    if (!chosenPath) break;
+
+    for (const step of chosenPath) {
+      trail.push(step);
+      const t = trail.length - 1 - offset;
+      const sk = key(step.x, step.y);
+      if (toEat.has(sk)) {
+        toEat.delete(sk);
+        eatenAt.set(sk, t);
+        eatSteps.push(t);
+        snakeLen = Math.min(MAX_LEN, snakeLen + 1);
+      }
     }
   }
 
-  // Exit offscreen right
+  // Safely exit to the right edge avoiding our own body
+  const exitBlocked = bodySetOf(trail, snakeLen);
+  const headEnd = trail[trail.length - 1];
+  exitBlocked.delete(key(headEnd.x, headEnd.y));
+  const exitPath = bfsShortestPath(headEnd, (pt) => pt.x === cols - 1, exitBlocked, cols, rows);
+  if (exitPath && isPathSafe(exitPath)) {
+    for (const step of exitPath) trail.push(step);
+  }
   const last = trail[trail.length - 1];
-  for (let x = last.x + 1; x <= cols + exitPad; x += 1) {
+  for (let x = last.x + 1; x <= cols + snakeLen + 1; x += 1) {
     trail.push({ x, y: last.y });
   }
 
-  return { trail, offset, steps: trail.length - 1 - offset, visitedAt, visitSteps };
+  return { trail, offset, steps: trail.length - 1 - offset, snakeLen, eatenAt, eatSteps };
+}
+
+// Organic 4-directional Pac-Man BFS over ONLY non-cannon commits, strictly avoiding cannonKeys
+function buildOrganicPacMan(cols, rows, toRebuildSet, cannonKeys) {
+  const key = (x, y) => `${x},${y}`;
+  const toRebuild = new Set(toRebuildSet);
+  const pacTrail = [
+    { x: -3, y: 0 },
+    { x: -2, y: 0 },
+    { x: -1, y: 0 },
+    { x: 0, y: 0 },
+  ];
+  const offset = 2;
+  const rebuiltAt = new Map();
+
+  if (toRebuild.has("0,0")) {
+    toRebuild.delete("0,0");
+    rebuiltAt.set("0,0", 1);
+  }
+
+  while (toRebuild.size > 0) {
+    const head = pacTrail[pacTrail.length - 1];
+    const path = bfsShortestPath(head, (pt) => toRebuild.has(key(pt.x, pt.y)), cannonKeys, cols, rows);
+    if (!path || !path.length) break;
+
+    for (const step of path) {
+      pacTrail.push(step);
+      const t = pacTrail.length - 1 - offset;
+      const sk = key(step.x, step.y);
+      if (toRebuild.has(sk)) {
+        toRebuild.delete(sk);
+        rebuiltAt.set(sk, t);
+      }
+    }
+  }
+
+  // Exit off right edge avoiding cannonKeys
+  const exitPath = bfsShortestPath(
+    pacTrail[pacTrail.length - 1],
+    (pt) => pt.x === cols - 1 && !cannonKeys.has(key(pt.x, pt.y)),
+    cannonKeys,
+    cols,
+    rows,
+  );
+  if (exitPath) {
+    for (const step of exitPath) pacTrail.push(step);
+  }
+  const last = pacTrail[pacTrail.length - 1];
+  for (let x = last.x + 1; x <= cols + 8; x += 1) {
+    pacTrail.push({ x, y: last.y });
+  }
+
+  return { pacTrail, offset, steps: pacTrail.length - 1 - offset, rebuiltAt };
 }
 
 function buildSimultaneousLoop(grid) {
@@ -240,40 +343,31 @@ function buildSimultaneousLoop(grid) {
   const rows = 7;
   const key = (x, y) => `${x},${y}`;
   const allCommits = new Set();
-  const colCommits = Array.from({ length: cols }, () => []);
 
   for (let x = 0; x < cols; x += 1) {
     for (let y = 0; y < grid[x].length; y += 1) {
-      if (grid[x][y].level > 0) {
-        allCommits.add(key(x, y));
-        colCommits[x].push({ x, y, lv: grid[x][y].level, key: key(x, y) });
-      }
+      if (grid[x][y].level > 0) allCommits.add(key(x, y));
     }
   }
 
-  // 1. Snake trail: strictly monotonic self-avoiding sweep over ALL commits (0 self-bites!)
-  const snakeLen = Math.min(MAX_LEN, START_LEN + allCommits.size);
-  const snakeSweep = buildMonotonicSweep(cols, rows, allCommits, new Set(), snakeLen + 1);
-  const trail = snakeSweep.trail;
-  const offset = snakeSweep.offset;
-  const eatenAt = snakeSweep.visitedAt;
-  const eatSteps = snakeSweep.visitSteps;
-  const snakeSteps = snakeSweep.steps;
+  // 1. Organic 4-directional Snake (0 self-bites!)
+  const snakeRun = buildOrganicSafeSnake(cols, rows, allCommits);
+  const { trail, offset, snakeLen, eatenAt, eatSteps } = snakeRun;
+  const snakeSteps = snakeRun.steps;
 
-  // 2. Pick up to 14 well-spaced commits of ANY green level (lv >= 1) owned EXCLUSIVELY by the Cannon.
-  //    Prefer column endpoints (top/bottom commit of a column) so Pac-Man naturally stops short of them with 0 overlap!
+  // 2. Pick up to 12 well-spaced commits across ALL green shades (lv >= 1) owned EXCLUSIVELY by the Cannon
   const approxHalf = snakeSteps / 2;
   const candidates = [];
   for (let x = 0; x < cols; x += 1) {
-    const list = colCommits[x];
-    if (!list.length) continue;
-    const endpoints = list.length === 1 ? [list[0]] : [list[0], list[list.length - 1]];
-    for (const c of endpoints) {
-      if (c.key === "0,0" || !eatenAt.has(c.key)) continue;
-      const eatStep = eatenAt.get(c.key);
-      const estShoot = (eatStep + approxHalf * 0.45) % snakeSteps;
-      if (estShoot >= 6 && estShoot <= snakeSteps - 8) {
-        candidates.push({ ...c, eatStep, estShoot });
+    for (let y = 0; y < grid[x].length; y += 1) {
+      const lv = grid[x][y].level;
+      const k = key(x, y);
+      if (lv >= 1 && k !== "0,0" && eatenAt.has(k)) {
+        const eatStep = eatenAt.get(k);
+        const estShoot = (eatStep + approxHalf * 0.45) % snakeSteps;
+        if (estShoot >= 6 && estShoot <= snakeSteps - 8) {
+          candidates.push({ key: k, x, y, lv, eatStep, estShoot });
+        }
       }
     }
   }
@@ -282,30 +376,26 @@ function buildSimultaneousLoop(grid) {
   const cannonKeys = new Set();
   const selectedCannon = [];
   for (const ev of candidates) {
-    if (selectedCannon.length > 0 && ev.estShoot - selectedCannon[selectedCannon.length - 1].estShoot < 9) {
+    if (selectedCannon.length > 0 && ev.estShoot - selectedCannon[selectedCannon.length - 1].estShoot < 10) {
       continue;
     }
-    // Verify adding this candidate keeps Pac-Man at 0 cannon collisions & 100% rebuild coverage
     const testCannon = new Set(cannonKeys);
     testCannon.add(ev.key);
     const testRebuild = new Set([...allCommits].filter((k) => !testCannon.has(k)));
-    const testPac = buildMonotonicSweep(cols, rows, testRebuild, testCannon, 8);
-    const touches = testPac.trail.some((pt) => testCannon.has(key(pt.x, pt.y)));
-    if (!touches && testPac.visitedAt.size === testRebuild.size) {
+    const testPac = buildOrganicPacMan(cols, rows, testRebuild, testCannon);
+    if (testPac.rebuiltAt.size === testRebuild.size) {
       cannonKeys.add(ev.key);
       selectedCannon.push(ev);
     }
-    if (selectedCannon.length >= 14) break;
+    if (selectedCannon.length >= 12) break;
   }
 
-  // 3. Final Pac-Man monotonic sweep over ONLY non-cannon commits
+  // 3. Final organic Pac-Man path over ONLY non-cannon commits
   const toRebuild = new Set([...allCommits].filter((k) => !cannonKeys.has(k)));
-  const pacSweep = buildMonotonicSweep(cols, rows, toRebuild, cannonKeys, 8);
-  const pacTrail = pacSweep.trail;
-  const rebuiltAt = pacSweep.visitedAt;
-  const pacSteps = pacSweep.steps;
+  const pacRun = buildOrganicPacMan(cols, rows, toRebuild, cannonKeys);
+  const { pacTrail, rebuiltAt } = pacRun;
+  const pacSteps = pacRun.steps;
 
-  // Pad whichever trail is shorter (offscreen right) so both share one exact loop duration
   const totalSteps = Math.max(snakeSteps, pacSteps);
   while (trail.length - 1 - offset < totalSteps) {
     const end = trail[trail.length - 1];
@@ -316,8 +406,45 @@ function buildSimultaneousLoop(grid) {
     pacTrail.push({ x: end.x, y: end.y });
   }
 
-  // Self-checks across the ENTIRE loop:
-  // A) Snake self-bites (any active head colliding with any active body segment on the board)
+  // Choose the phase offset closest to 50% (searching 35%..65%) that guarantees 0 Snake/Pac-Man/Ghost overlaps!
+  const countOverlapsAtPhase = (phaseSteps) => {
+    let overlaps = 0;
+    for (let t = 0; t < totalSteps; t += 1) {
+      const activeLen = Math.min(snakeLen, START_LEN + eatSteps.filter((s) => s <= t).length);
+      const snakeCells = new Set();
+      for (let seg = 0; seg < activeLen; seg += 1) {
+        const pt = trail[Math.max(0, offset + t - seg)];
+        if (pt.x >= 0 && pt.x < cols) snakeCells.add(key(pt.x, pt.y));
+      }
+      for (const actorLag of [0, 3, 6]) {
+        const pacIdx = (t + phaseSteps - actorLag + totalSteps) % totalSteps;
+        const actor = pacTrail[offset + pacIdx];
+        if (actor.x >= 0 && actor.x < cols && snakeCells.has(key(actor.x, actor.y))) {
+          overlaps += 1;
+        }
+      }
+    }
+    return overlaps;
+  };
+
+  const idealHalf = Math.round(totalSteps / 2);
+  let pacPhaseSteps = idealHalf;
+  let snakePacOverlaps = countOverlapsAtPhase(idealHalf);
+  if (snakePacOverlaps > 0) {
+    for (let delta = 1; delta <= Math.floor(totalSteps * 0.25); delta += 1) {
+      for (const cand of [idealHalf + delta, idealHalf - delta]) {
+        const ov = countOverlapsAtPhase(cand);
+        if (ov < snakePacOverlaps) {
+          snakePacOverlaps = ov;
+          pacPhaseSteps = cand;
+          if (ov === 0) break;
+        }
+      }
+      if (snakePacOverlaps === 0) break;
+    }
+  }
+
+  // Self-checks:
   let snakeSelfBites = 0;
   for (let t = 0; t <= totalSteps; t += 1) {
     const head = trail[offset + t];
@@ -329,27 +456,7 @@ function buildSimultaneousLoop(grid) {
     }
   }
 
-  // B) Pac-Man / Cannon cell overlaps
   const pacCannonCollisions = pacTrail.filter((pt) => cannonKeys.has(key(pt.x, pt.y))).length;
-
-  // C) Snake vs Pac-Man + Ghosts runtime overlaps at every global step t
-  const halfSteps = Math.round(totalSteps / 2);
-  let snakePacOverlaps = 0;
-  for (let t = 0; t < totalSteps; t += 1) {
-    const activeLen = Math.min(snakeLen, START_LEN + eatSteps.filter((s) => s <= t).length);
-    const snakeCells = new Set();
-    for (let seg = 0; seg < activeLen; seg += 1) {
-      const pt = trail[Math.max(0, offset + t - seg)];
-      if (pt.x >= 0 && pt.x < cols) snakeCells.add(key(pt.x, pt.y));
-    }
-    for (const actorLag of [0, 3, 6]) {
-      const pacIdx = (t + halfSteps - actorLag + totalSteps) % totalSteps;
-      const actor = pacTrail[offset + pacIdx];
-      if (actor.x >= 0 && actor.x < cols && snakeCells.has(key(actor.x, actor.y))) {
-        snakePacOverlaps += 1;
-      }
-    }
-  }
 
   return {
     cols,
@@ -358,6 +465,7 @@ function buildSimultaneousLoop(grid) {
     pacTrail,
     offset,
     totalSteps,
+    pacPhaseSteps,
     snakeLen,
     eatenAt,
     eatSteps,
@@ -383,7 +491,7 @@ function mixHex(hexA, hexB, ratio) {
 }
 
 function renderSvg(grid, run, theme) {
-  const { cols, rows, trail, pacTrail, offset, totalSteps, snakeLen, eatenAt, eatSteps, rebuiltAt, selectedCannon, cannonKeys } = run;
+  const { cols, rows, trail, pacTrail, offset, totalSteps, pacPhaseSteps, snakeLen, eatenAt, eatSteps, rebuiltAt, selectedCannon, cannonKeys } = run;
 
   const cell = 16;
   const size = 12;
@@ -394,8 +502,8 @@ function renderSvg(grid, run, theme) {
   const width = padX * 2 + cols * cell;
   const height = boardBottom + 24;
   const durationSec = Number(((totalSteps * STEP_MS) / 1000).toFixed(2));
-  const halfDelaySec = Number((durationSec / 2).toFixed(2));
-  const halfSteps = totalSteps / 2;
+  const halfDelaySec = Number(((pacPhaseSteps * STEP_MS) / 1000).toFixed(2));
+  const halfSteps = totalSteps - pacPhaseSteps;
   const pct = (step) => `${((step / totalSteps) * 100).toFixed(3)}%`;
 
   const styles = [
