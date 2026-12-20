@@ -137,14 +137,16 @@ function buildSimultaneousLoop(grid) {
   const cols = grid.length;
   const rows = 7;
   const key = (x, y) => `${x},${y}`;
-  const toEat = new Set();
+  const allCommits = new Set();
 
   for (let x = 0; x < cols; x += 1) {
     for (let y = 0; y < grid[x].length; y += 1) {
-      if (grid[x][y].level > 0) toEat.add(key(x, y));
+      if (grid[x][y].level > 0) allCommits.add(key(x, y));
     }
   }
 
+  // 1. Snake trail: eats ALL commits, growing 3 -> 20 segments
+  const toEat = new Set(allCommits);
   const trail = [
     { x: -3, y: 0 },
     { x: -2, y: 0 },
@@ -193,9 +195,113 @@ function buildSimultaneousLoop(grid) {
   for (let x = last.x + 1; x <= cols + snakeLen + 1; x += 1) {
     trail.push({ x, y: last.y });
   }
+  const snakeSteps = trail.length - 1 - offset;
 
-  const totalSteps = trail.length - 1 - offset;
-  return { cols, rows, trail, offset, totalSteps, snakeLen, eatenAt, eatSteps };
+  // 2. Pick up to 6 well-spaced peak (level >= 3) commits owned EXCLUSIVELY by the Cannon
+  const approxHalf = snakeSteps / 2;
+  const candidates = [];
+  for (let x = 0; x < cols; x += 1) {
+    for (let y = 0; y < grid[x].length; y += 1) {
+      const lv = grid[x][y].level;
+      const k = key(x, y);
+      if (lv >= 3 && eatenAt.has(k) && k !== "0,0") {
+        const eatStep = eatenAt.get(k);
+        const estShoot = (eatStep + approxHalf * 0.45) % snakeSteps;
+        if (estShoot >= 8 && estShoot <= snakeSteps - 10) {
+          candidates.push({ key: k, x, y, lv, eatStep });
+        }
+      }
+    }
+  }
+  candidates.sort((a, b) => a.eatStep - b.eatStep);
+
+  const cannonKeys = new Set();
+  const selectedCannon = [];
+  for (const ev of candidates) {
+    if (selectedCannon.length === 0 || ev.eatStep - selectedCannon[selectedCannon.length - 1].eatStep >= 14) {
+      selectedCannon.push(ev);
+      cannonKeys.add(ev.key);
+    }
+    if (selectedCannon.length >= 6) break;
+  }
+
+  // 3. Pac-Man trail: rebuilds ONLY non-cannon commits and routes AROUND cannon-owned cells
+  const toRebuild = new Set([...allCommits].filter((k) => !cannonKeys.has(k)));
+  const pacTrail = [
+    { x: -3, y: 0 },
+    { x: -2, y: 0 },
+    { x: -1, y: 0 },
+  ];
+  const rebuiltAt = new Map();
+
+  pacTrail.push({ x: 0, y: 0 });
+  if (toRebuild.has("0,0")) {
+    toRebuild.delete("0,0");
+    rebuiltAt.set("0,0", 1);
+  }
+
+  while (toRebuild.size > 0) {
+    const head = pacTrail[pacTrail.length - 1];
+    let path = bfsToNearest(head, toRebuild, cannonKeys, cols, rows);
+    if (!path) path = bfsToNearest(head, toRebuild, new Set(), cols, rows);
+    if (!path || !path.length) break;
+
+    for (const step of path) {
+      pacTrail.push(step);
+      const t = pacTrail.length - 1 - offset;
+      const sk = key(step.x, step.y);
+      if (toRebuild.has(sk)) {
+        toRebuild.delete(sk);
+        rebuiltAt.set(sk, t);
+      }
+    }
+  }
+
+  // Exit Pac-Man off the right edge without stepping on any cannon-owned cell
+  const rightEdge = new Set();
+  for (let y = 0; y < rows; y += 1) {
+    const rk = key(cols - 1, y);
+    if (!cannonKeys.has(rk)) rightEdge.add(rk);
+  }
+  const pacExitPath = bfsToNearest(pacTrail[pacTrail.length - 1], rightEdge, cannonKeys, cols, rows);
+  if (pacExitPath) {
+    for (const step of pacExitPath) pacTrail.push(step);
+  }
+  const pacLast = pacTrail[pacTrail.length - 1];
+  for (let x = pacLast.x + 1; x <= cols + 8; x += 1) {
+    pacTrail.push({ x, y: pacLast.y });
+  }
+  const pacSteps = pacTrail.length - 1 - offset;
+
+  // Pad whichever trail is shorter (offscreen right) so both share one exact loop duration
+  const totalSteps = Math.max(snakeSteps, pacSteps);
+  while (trail.length - 1 - offset < totalSteps) {
+    const end = trail[trail.length - 1];
+    trail.push({ x: end.x, y: end.y });
+  }
+  while (pacTrail.length - 1 - offset < totalSteps) {
+    const end = pacTrail[pacTrail.length - 1];
+    pacTrail.push({ x: end.x, y: end.y });
+  }
+
+  // Self-check: count if Pac-Man accidentally touched any cannon cell
+  const pacCannonCollisions = pacTrail.filter((pt) => cannonKeys.has(key(pt.x, pt.y))).length;
+
+  return {
+    cols,
+    rows,
+    trail,
+    pacTrail,
+    offset,
+    totalSteps,
+    snakeLen,
+    eatenAt,
+    eatSteps,
+    rebuiltAt,
+    selectedCannon,
+    cannonKeys,
+    pacCannonCollisions,
+  };
 }
 
 function mixHex(hexA, hexB, ratio) {
@@ -211,7 +317,7 @@ function mixHex(hexA, hexB, ratio) {
 }
 
 function renderSvg(grid, run, theme) {
-  const { cols, rows, trail, offset, totalSteps, snakeLen, eatenAt, eatSteps } = run;
+  const { cols, rows, trail, pacTrail, offset, totalSteps, snakeLen, eatenAt, eatSteps, rebuiltAt, selectedCannon, cannonKeys } = run;
 
   const cell = 16;
   const size = 12;
@@ -239,47 +345,21 @@ function renderSvg(grid, run, theme) {
     `.gh-bob{animation:ghostBob 0.36s ease-in-out infinite}`,
   ];
 
-  // Pick up to 6 well-spaced peak (level >= 3) commits for the Cannon to shoot & pre-rebuild EARLY!
-  // Cannon shoots each target at 45% of the empty gap (~36 steps AFTER Snake eats it, ~44 steps BEFORE Pac-Man arrives!)
-  const candidates = [];
-  for (let x = 0; x < cols; x += 1) {
-    for (let y = 0; y < grid[x].length; y += 1) {
-      const lv = grid[x][y].level;
-      const k = `${x},${y}`;
-      if (lv >= 3 && eatenAt.has(k)) {
-        const eatStep = eatenAt.get(k);
-        const pacStep = (eatStep + halfSteps) % totalSteps;
-        // Shoot right in the empty window: 45% of halfSteps after Snake ate it -> ~44 steps BEFORE Pac-Man arrives!
-        const shootStep = (eatStep + halfSteps * 0.45) % totalSteps;
-        candidates.push({
-          key: k,
-          x,
-          y,
-          lv,
-          eatStep,
-          shootStep,
-          pacStep,
-          px: padX + x * cell + size / 2,
-          py: padY + y * cell + size / 2,
-        });
-      }
-    }
-  }
-
-  candidates.sort((a, b) => a.shootStep - b.shootStep);
-  const cannonTargets = [];
-  for (const ev of candidates) {
-    if (ev.shootStep < 6 || ev.shootStep > totalSteps - 8) continue;
-    if (cannonTargets.length === 0 || ev.shootStep - cannonTargets[cannonTargets.length - 1].shootStep >= 14) {
-      cannonTargets.push(ev);
-    }
-    if (cannonTargets.length >= 6) break;
-  }
+  // Cannon owns selectedCannon exclusively — shoots each empty cell 45% of halfSteps after Snake eats it.
+  // Pac-Man NEVER visits these cells (its own pacTrail routes around them!).
+  const cannonTargets = selectedCannon
+    .map((ev) => ({
+      ...ev,
+      shootStep: Math.max(6, Math.min(totalSteps - 8, (ev.eatStep + halfSteps * 0.45) % totalSteps)),
+      px: padX + ev.x * cell + size / 2,
+      py: padY + ev.y * cell + size / 2,
+    }))
+    .sort((a, b) => a.shootStep - b.shootStep);
   const shotByKey = new Map(cannonTargets.map((ev) => [ev.key, ev]));
 
   // 1. Grid cells:
-  //    - Cannon targets: Snake eats -> empty -> CANNON ZAPS EARLY (gold flash -> green!) -> Pac-Man arrives later & triggers Blue Ghosts!
-  //    - Normal commits: Snake eats -> empty -> Pac-Man rebuilds green!
+  //    - Cannon-owned commits: Snake eats -> empty -> CANNON ZAPS (gold flash -> green!). Pac-Man never visits!
+  //    - Pac-Man commits: Snake eats -> empty -> Pac-Man rebuilds green at its own pacTrail step!
   const cellRects = [];
   let cellId = 0;
 
@@ -292,7 +372,12 @@ function renderSvg(grid, run, theme) {
       if (lv > 0 && eatenAt.has(k)) {
         const eatStep = eatenAt.get(k);
         const shot = shotByKey.get(k);
-        const restoreStep = shot ? shot.shootStep : (eatStep + halfSteps) % totalSteps;
+        const pacLocal = rebuiltAt.get(k);
+        const restoreStep = shot
+          ? shot.shootStep
+          : pacLocal !== undefined
+            ? (pacLocal + halfSteps) % totalSteps
+            : (eatStep + halfSteps) % totalSteps;
         const id = `c${cellId++}`;
 
         if (eatStep < restoreStep) {
@@ -381,19 +466,21 @@ function renderSvg(grid, run, theme) {
   pmRotFrames.push(`0%{transform:rotate(0deg)}`);
 
   for (let t = 0; t <= totalSteps; t += 1) {
-    const pt = trail[offset + t];
+    const pt = pacTrail[offset + t];
     const c = centerOf(pt);
     pmMoveFrames.push(`${pct(t)}{transform:translate(${c.x}px,${c.y}px)}`);
 
     if (t < totalSteps) {
-      const nextPt = trail[offset + t + 1];
+      const nextPt = pacTrail[offset + t + 1];
       const dx = nextPt.x - pt.x;
       const dy = nextPt.y - pt.y;
-      const angle = dx > 0 ? 0 : dx < 0 ? 180 : dy > 0 ? 90 : -90;
-      if (angle !== prevAngle) {
-        pmRotFrames.push(`${pct(Math.max(0, t - 0.05))}{transform:rotate(${prevAngle}deg)}`);
-        pmRotFrames.push(`${pct(t)}{transform:rotate(${angle}deg)}`);
-        prevAngle = angle;
+      if (dx !== 0 || dy !== 0) {
+        const angle = dx > 0 ? 0 : dx < 0 ? 180 : dy > 0 ? 90 : -90;
+        if (angle !== prevAngle) {
+          pmRotFrames.push(`${pct(Math.max(0, t - 0.05))}{transform:rotate(${prevAngle}deg)}`);
+          pmRotFrames.push(`${pct(t)}{transform:rotate(${angle}deg)}`);
+          prevAngle = angle;
+        }
       }
     }
   }
@@ -413,8 +500,17 @@ function renderSvg(grid, run, theme) {
       `.g2-move{animation:pmMove ${durationSec}s linear -${ghost2Delay}s infinite}`,
   );
 
-  // Power-Pellet ghost scare when Pac-Man reaches those laser-charged commits later
-  const scareEvents = [...cannonTargets].sort((a, b) => a.pacStep - b.pacStep);
+  // Power-Pellet ghost scare when Pac-Man rebuilds high-intensity commits on its OWN path
+  const scareEvents = [];
+  for (let x = 0; x < cols; x += 1) {
+    for (let y = 0; y < grid[x].length; y += 1) {
+      const k = `${x},${y}`;
+      if (grid[x][y].level >= 3 && !cannonKeys.has(k) && rebuiltAt.has(k)) {
+        scareEvents.push({ pacStep: (rebuiltAt.get(k) + halfSteps) % totalSteps });
+      }
+    }
+  }
+  scareEvents.sort((a, b) => a.pacStep - b.pacStep);
   const buildGhostScareCss = (cls, baseColor) => {
     const clean = [];
     for (const ev of scareEvents) {
@@ -518,7 +614,7 @@ async function main() {
   const run = buildSimultaneousLoop(grid);
 
   console.log(
-    `3-Stage Arcade Loop (Snake -> Early Cannon Pre-Charge -> Pac-Man + Power-Pellet Ghosts): ${run.eatSteps.length} commits, Snake 3 -> ${run.snakeLen} segs, ${run.totalSteps} steps (${((run.totalSteps * STEP_MS) / 1000).toFixed(1)}s cycle).`,
+    `3-Stage Arcade Loop (Snake -> Exclusive Cannon Targets -> Pac-Man Route Around): ${run.eatSteps.length} commits (${run.selectedCannon.length} cannon-only, ${run.rebuiltAt.size} Pac-Man, ${run.pacCannonCollisions} Pac-Man/cannon overlaps), Snake 3 -> ${run.snakeLen} segs, ${run.totalSteps} steps (${((run.totalSteps * STEP_MS) / 1000).toFixed(1)}s cycle).`,
   );
 
   for (const theme of Object.values(THEMES)) {
