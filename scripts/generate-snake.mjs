@@ -6,7 +6,7 @@ const TOKEN = process.env.GITHUB_TOKEN || "";
 const OUT_DIR = process.env.SNAKE_OUT_DIR || "dist";
 const START_LEN = 3;
 const MAX_LEN = 24;
-const STEP_MS = 95;
+const STEP_MS = 165;
 
 const THEMES = {
   light: {
